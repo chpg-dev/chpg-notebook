@@ -14,7 +14,7 @@ echo "Building pgv..."
 if [ -f "./pgv/package.json" ]; then
     cd ./pgv
     CI=true pnpm install
-    CI=true pnpm vite build --config jupyter-notebook.config.ts
+    CI=true pnpm run build:standalone
     cd ..
 else
     echo "Warning: ./pgv/package.json not found. Did you initialize the submodules correctly?"
