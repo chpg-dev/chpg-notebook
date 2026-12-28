@@ -12,6 +12,12 @@ fi
 
 echo "Building pgv..."
 if [ -f "./pgv/package.json" ]; then
+    if ! grep -q '"build:standalone"' ./pgv/package.json; then
+        echo "Error: ./pgv/package.json is missing the 'build:standalone' script." >&2
+        echo "Your pgv submodule appears out of date for this branch. Run:" >&2
+        echo "  git submodule update --init --recursive" >&2
+        exit 1
+    fi
     cd ./pgv
     CI=true pnpm install
     CI=true pnpm run build:standalone
