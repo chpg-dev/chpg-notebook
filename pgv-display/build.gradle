@@ -29,10 +29,23 @@ dependencies {
 
     // Add pgv-exporter dependency
     implementation fileTree(dir: '../pgv/examples/pgv-exporter/target', include: ['*.jar'])
+
+    // Unit testing
+    testImplementation platform('org.junit:junit-bom:5.10.2')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(17)
+    }
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    testLogging {
+        events "passed", "skipped", "failed"
+        exceptionFormat "full"
     }
 }

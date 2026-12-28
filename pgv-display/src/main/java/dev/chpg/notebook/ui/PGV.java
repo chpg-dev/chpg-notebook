@@ -1,203 +1,672 @@
 package dev.chpg.notebook.ui;
 
-import dev.chpg.pg.api.*;
-import dev.pgv.exporter.*;
+import dev.chpg.pg.api.AttributeMap;
+import dev.chpg.pg.api.AttributeValue;
+import dev.chpg.pg.api.Edge;
+import dev.chpg.pg.api.Graph;
+import dev.chpg.pg.api.Node;
 
-import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
 
+/**
+ * Bridge for rendering {@link Graph} instances inline inside Jupyter / IJava notebooks
+ * using the {@code @pgv/graph-core} standalone bundle.
+ */
 public class PGV {
 
-    // -------------------------------------------------------------------------
-    // 1. Adapter Records for PgvExporter
-    // -------------------------------------------------------------------------
+    /** Wire-format schema version expected by {@code @pgv/graph-core} (Draft 2020-12 v1). */
+    public static final int SCHEMA_VERSION = 1;
 
-    private record PgvNode(
-        String id, 
-        List<String> tags, 
-        Map<String, Object> attributes
-    ) implements ExportNode {}
+    /** JavaScript {@code Number.MAX_SAFE_INTEGER} (2^53 - 1). */
+    static final long JS_MAX_SAFE_INTEGER = 9_007_199_254_740_991L;
 
-    private record PgvEdge(
-        String id, 
-        String source, 
-        String target, 
-        List<String> tags, 
-        Map<String, Object> attributes
-    ) implements ExportEdge {}
+    /** JavaScript {@code Number.MIN_SAFE_INTEGER} (-(2^53 - 1)). */
+    static final long JS_MIN_SAFE_INTEGER = -9_007_199_254_740_991L;
 
-    private record PgvGraphSnapshot(
-        String graphId, 
-        long version, 
-        List<PgvNode> nodesList, 
-        List<PgvEdge> edgesList
-    ) implements ExportGraph {
-        @Override
-        public ExportSchema schema() {
-            // Hardcode common containment tags based on your example
-            return () -> List.of("XCSG.Contains"); 
+    /** System property override for locating {@code pgv-bundle.js}. */
+    public static final String BUNDLE_JS_PROPERTY = "pgv.bundle.js";
+
+    /** Environment variable override for locating {@code pgv-bundle.js}. */
+    public static final String BUNDLE_JS_ENV = "PGV_BUNDLE_JS";
+
+    private static final Pattern CLOSING_SCRIPT_TAG = Pattern.compile("</script", Pattern.CASE_INSENSITIVE);
+    private static final Pattern TRAILING_SOURCE_MAP = Pattern.compile("\\R?//#\\s*sourceMappingURL=[^\\r\\n]*\\s*$");
+
+    private static final List<String> DEFAULT_BUNDLE_CANDIDATES = List.of(
+        "pgv/dist/standalone/pgv-bundle.js",
+        "../pgv/dist/standalone/pgv-bundle.js",
+        "/home/jovyan/work/pgv/dist/standalone/pgv-bundle.js",
+        "/home/jovyan/pgv/dist/standalone/pgv-bundle.js",
+        "/app/pgv/dist/standalone/pgv-bundle.js"
+    );
+
+    /**
+     * Presentation semantics schema matching {@code @pgv/graph-core}'s {@code GraphSchema}.
+     *
+     * @param containment         edge tags representing parent-to-child containment relationships
+     * @param nodeTitleAttributes ordered node attribute keys inspected when resolving a node's display title
+     */
+    public record Schema(List<String> containment, List<String> nodeTitleAttributes) {
+
+        /**
+         * Built-in Atlas / XCSG schema preset matching {@code @pgv/graph-core}'s {@code XCSG_SCHEMA}.
+         */
+        public static final Schema XCSG = new Schema(
+            List.of("XCSG.Contains"),
+            List.of("XCSG.name", "label", "name")
+        );
+
+        /**
+         * Empty domain-agnostic schema using {@code @pgv/graph-core}'s default title fallback ({@code label}, {@code name}, {@code id}).
+         */
+        public static final Schema EMPTY = new Schema(List.of(), List.of());
+
+        public Schema {
+            containment = sanitizeNonBlankList(containment, "containment");
+            nodeTitleAttributes = sanitizeNonBlankList(nodeTitleAttributes, "nodeTitleAttributes");
         }
 
-        @Override
-        public Iterable<? extends ExportNode> nodes() { return nodesList; }
-
-        @Override
-        public Iterable<? extends ExportEdge> edges() { return edgesList; }
+        private static List<String> sanitizeNonBlankList(List<String> items, String fieldName) {
+            if (items == null || items.isEmpty()) {
+                return List.of();
+            }
+            List<String> copy = new ArrayList<>(items.size());
+            for (String item : items) {
+                if (item == null || item.isBlank()) {
+                    throw new IllegalArgumentException("Schema " + fieldName + " entries must be non-blank strings.");
+                }
+                copy.add(item);
+            }
+            return List.copyOf(copy);
+        }
     }
 
     // -------------------------------------------------------------------------
-    // 2. Data Translation Layer
+    // 1. Public Visualization Entrypoints
     // -------------------------------------------------------------------------
 
     /**
-     * Unwraps the sealed AttributeValue into standard Java types for the JSON Exporter.
+     * Renders the given graph inline in an IJava notebook using the default {@link Schema#XCSG} schema.
+     *
+     * @param graph the graph to display
      */
-    private static Object unwrapAttribute(AttributeValue attrVal) {
+    public static void show(Graph graph) {
+        show(graph, Schema.XCSG);
+    }
+
+    /**
+     * Renders the given graph inline in an IJava notebook using the specified presentation schema.
+     *
+     * @param graph  the graph to display
+     * @param schema the presentation schema (defaults to {@link Schema#XCSG} if {@code null})
+     */
+    public static void show(Graph graph, Schema schema) {
+        Objects.requireNonNull(graph, "graph must not be null");
+        try {
+            String directHtml = toHtml(graph, schema);
+            invokeIJavaDisplay(directHtml);
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to render PGV graph", e);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Wire-Format v1 Serialization (Draft 2020-12 graph-snapshot.schema.json)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Serializes a {@link Graph} into {@code @pgv/graph-core} v1 {@code GraphSnapshotJson}
+     * using {@link Schema#XCSG}.
+     *
+     * @param graph the graph to serialize
+     * @return JSON string conforming to {@code pgv/schemas/graph-snapshot.schema.json}
+     */
+    public static String toJson(Graph graph) {
+        return toJson(graph, Schema.XCSG);
+    }
+
+    /**
+     * Serializes a {@link Graph} into {@code @pgv/graph-core} v1 {@code GraphSnapshotJson}.
+     *
+     * @param graph  the graph to serialize
+     * @param schema the presentation schema (defaults to {@link Schema#XCSG} if {@code null})
+     * @return JSON string conforming to {@code pgv/schemas/graph-snapshot.schema.json}
+     */
+    public static String toJson(Graph graph, Schema schema) {
+        Objects.requireNonNull(graph, "graph must not be null");
+        Schema effectiveSchema = schema != null ? schema : Schema.XCSG;
+
+        // Collect all nodes, defensively including any edge endpoints missing from graph.nodes()
+        // so pgv's referential integrity invariant is always satisfied.
+        Map<Integer, Node> nodesById = new LinkedHashMap<>();
+        for (Node node : graph.nodes()) {
+            if (node != null) {
+                nodesById.putIfAbsent(node.id(), node);
+            }
+        }
+
+        Map<Integer, Edge> edgesById = new LinkedHashMap<>();
+        for (Edge edge : graph.edges()) {
+            if (edge == null) {
+                continue;
+            }
+            Node from = edge.from();
+            Node to = edge.to();
+            if (from != null) {
+                nodesById.putIfAbsent(from.id(), from);
+            }
+            if (to != null) {
+                nodesById.putIfAbsent(to.id(), to);
+            }
+            edgesById.putIfAbsent(edge.id(), edge);
+        }
+
+        StringBuilder sb = new StringBuilder(512);
+        sb.append("{\"schemaVersion\":").append(SCHEMA_VERSION);
+
+        sb.append(",\"schema\":{");
+        boolean firstSchemaField = true;
+        if (!effectiveSchema.containment().isEmpty()) {
+            sb.append("\"containment\":");
+            appendStringArray(sb, effectiveSchema.containment());
+            firstSchemaField = false;
+        }
+        if (!effectiveSchema.nodeTitleAttributes().isEmpty()) {
+            if (!firstSchemaField) {
+                sb.append(',');
+            }
+            sb.append("\"nodeTitleAttributes\":");
+            appendStringArray(sb, effectiveSchema.nodeTitleAttributes());
+        }
+        sb.append('}');
+
+        sb.append(",\"nodes\":[");
+        boolean firstNode = true;
+        for (Node node : nodesById.values()) {
+            if (!firstNode) {
+                sb.append(',');
+            }
+            firstNode = false;
+            appendNode(sb, node);
+        }
+        sb.append(']');
+
+        sb.append(",\"edges\":[");
+        boolean firstEdge = true;
+        for (Edge edge : edgesById.values()) {
+            if (!firstEdge) {
+                sb.append(',');
+            }
+            firstEdge = false;
+            appendEdge(sb, edge);
+        }
+        sb.append("]}");
+
+        return sb.toString();
+    }
+
+    /**
+     * Converts a {@link AttributeValue} into its {@code @pgv/graph-core} wire representation.
+     *
+     * <ul>
+     *   <li>{@code StringValue} -&gt; plain JSON string</li>
+     *   <li>{@code BooleanValue} -&gt; plain JSON boolean</li>
+     *   <li>{@code IntegerValue} -&gt; {@code {"integer": <int>}}</li>
+     *   <li>{@code LongValue} -&gt; {@code {"integer": <long>}} when within JavaScript's safe integer range
+     *       {@code [-(2^53 - 1), 2^53 - 1]}, otherwise decimal {@code String} to preserve 64-bit precision</li>
+     *   <li>{@code DoubleValue} -&gt; {@code {"float": <double>}} when finite, otherwise {@code String}
+     *       (e.g. {@code "NaN"}, {@code "Infinity"})</li>
+     *   <li>{@code ByteArrayValue} -&gt; {@code {"bytes": "<base64>"}}</li>
+     * </ul>
+     */
+    static Object encodeAttributeValue(AttributeValue attrVal) {
         if (attrVal == null) {
             return null;
-        } 
-        if (attrVal instanceof AttributeValue.StringValue) {
-            return ((AttributeValue.StringValue) attrVal).value();
-        } else if (attrVal instanceof AttributeValue.BooleanValue) {
-            return ((AttributeValue.BooleanValue) attrVal).value();
-        } else if (attrVal instanceof AttributeValue.IntegerValue) {
-            return ((AttributeValue.IntegerValue) attrVal).value();
-        } else if (attrVal instanceof AttributeValue.LongValue) {
-            return ((AttributeValue.LongValue) attrVal).value();
-        } else if (attrVal instanceof AttributeValue.DoubleValue) {
-            return ((AttributeValue.DoubleValue) attrVal).value();
-        } else if (attrVal instanceof AttributeValue.ByteArrayValue) {
-            return Base64.getEncoder().encodeToString(((AttributeValue.ByteArrayValue) attrVal).value());
+        }
+        if (attrVal instanceof AttributeValue.StringValue s) {
+            return s.value();
+        } else if (attrVal instanceof AttributeValue.BooleanValue b) {
+            return b.value();
+        } else if (attrVal instanceof AttributeValue.IntegerValue i) {
+            return Map.of("integer", i.value());
+        } else if (attrVal instanceof AttributeValue.LongValue l) {
+            long val = l.value();
+            if (val >= JS_MIN_SAFE_INTEGER && val <= JS_MAX_SAFE_INTEGER) {
+                return Map.of("integer", val);
+            }
+            return Long.toString(val);
+        } else if (attrVal instanceof AttributeValue.DoubleValue d) {
+            double val = d.value();
+            if (Double.isFinite(val)) {
+                return Map.of("float", val);
+            }
+            return Double.toString(val);
+        } else if (attrVal instanceof AttributeValue.ByteArrayValue bytes) {
+            return Map.of("bytes", Base64.getEncoder().encodeToString(bytes.value()));
         } else {
             throw new IllegalArgumentException("Unsupported AttributeValue type: " + attrVal.getClass().getName());
         }
     }
 
+    // -------------------------------------------------------------------------
+    // 3. HTML Generation & Bundle Resolution
+    // -------------------------------------------------------------------------
+
     /**
-     * Converts an AttributeMap into a standard Map<String, Object>.
+     * Generates a self-contained HTML snippet for rendering the graph with {@link Schema#XCSG}.
+     *
+     * @param graph the graph to render
+     * @return self-contained HTML snippet suitable for Jupyter {@code text/html} display
+     * @throws IOException if the standalone {@code pgv-bundle.js} cannot be located or read
      */
-    private static Map<String, Object> unwrapAttributes(AttributeMap attributeMap) {
-        if (attributeMap == null) {
+    public static String toHtml(Graph graph) throws IOException {
+        return toHtml(graph, Schema.XCSG);
+    }
+
+    /**
+     * Generates a self-contained HTML snippet for rendering the graph with the specified schema.
+     *
+     * @param graph  the graph to render
+     * @param schema the presentation schema (defaults to {@link Schema#XCSG} if {@code null})
+     * @return self-contained HTML snippet suitable for Jupyter {@code text/html} display
+     * @throws IOException if the standalone {@code pgv-bundle.js} cannot be located or read
+     */
+    public static String toHtml(Graph graph, Schema schema) throws IOException {
+        Objects.requireNonNull(graph, "graph must not be null");
+        Path bundlePath = resolveBundlePath();
+        String jsBundle = Files.readString(bundlePath, StandardCharsets.UTF_8);
+        String containerId = "pgv-viz-" + UUID.randomUUID();
+        return toHtml(graph, schema, jsBundle, containerId);
+    }
+
+    static String toHtml(Graph graph, Schema schema, String jsBundle, String containerId) {
+        Objects.requireNonNull(graph, "graph must not be null");
+        Objects.requireNonNull(jsBundle, "jsBundle must not be null");
+        if (containerId == null || containerId.isBlank()) {
+            throw new IllegalArgumentException("containerId must be a non-blank string.");
+        }
+
+        String jsonPayload = toJson(graph, schema);
+        String safeJsonPayload = escapeJsonForHtmlScript(jsonPayload);
+        String safeJsBundle = sanitizeBundleForInlineScript(jsBundle);
+        String safeContainerId = escapeJsonStringLiteral(containerId);
+        String safeHtmlContainerId = escapeHtmlAttribute(containerId);
+
+        // Standalone @pgv/graph-core bundle (dist/standalone/pgv-bundle.js) inlines base CSS
+        // and exposes window.pgv (including GraphView, createGraphSnapshot, XCSG_SCHEMA, injectStyles).
+        return """
+            <div id="__HTML_CONTAINER_ID__" class="pgv-notebook-container" style="width: 100%; max-width: 100%; height: 600px; border: 1px solid var(--jp-border-color1, #ccc); border-radius: 8px; resize: vertical; overflow: hidden; box-sizing: border-box;"></div>
+            <script>
+            if (typeof window.pgv === "undefined") {
+            __JS_BUNDLE__
+            }
+            </script>
+            <script>
+            (() => {
+                const container = document.getElementById(__JS_CONTAINER_ID__);
+                if (!container) return;
+                try {
+                    if (typeof window.pgv === "undefined") {
+                        throw new Error("PGV standalone bundle did not initialize window.pgv.");
+                    }
+                    const rootNode = typeof container.getRootNode === "function" ? container.getRootNode() : document;
+                    if (typeof pgv.injectStyles === "function") {
+                        pgv.injectStyles(typeof ShadowRoot !== "undefined" && rootNode instanceof ShadowRoot ? rootNode : document);
+                    }
+
+                    const payload = __JSON_PAYLOAD__;
+                    const schema = payload.schema ?? pgv.XCSG_SCHEMA;
+                    const graphSnapshot = pgv.createGraphSnapshot(payload);
+
+                    let currentSelection = { nodes: new Set(), edges: new Set() };
+                    let view = null;
+
+                    const applySelection = (nextSelection) => {
+                        currentSelection = {
+                            nodes: new Set(nextSelection && nextSelection.nodes ? nextSelection.nodes : []),
+                            edges: new Set(nextSelection && nextSelection.edges ? nextSelection.edges : [])
+                        };
+                        if (view) {
+                            view.setSelection(currentSelection);
+                        }
+                    };
+
+                    view = new pgv.GraphView(container, schema, {
+                        layoutOptions: { nodeWidth: 240, nodeHeight: 94, layerSpacing: 152, nodeSpacing: 290, margin: 36 },
+                        selection: currentSelection,
+                        usePanZoom: true,
+                        useThemeToggle: true,
+                        onNodeClick: (nodeId) => {
+                            const nodes = new Set(currentSelection.nodes);
+                            if (nodes.has(nodeId)) {
+                                nodes.delete(nodeId);
+                            } else {
+                                nodes.add(nodeId);
+                            }
+                            applySelection({ nodes, edges: currentSelection.edges });
+                        },
+                        onEdgeClick: (edgeId) => {
+                            const edges = new Set(currentSelection.edges);
+                            if (edges.has(edgeId)) {
+                                edges.delete(edgeId);
+                            } else {
+                                edges.add(edgeId);
+                            }
+                            applySelection({ nodes: currentSelection.nodes, edges });
+                        },
+                        onSelectionChange: (selection) => {
+                            applySelection(selection);
+                        }
+                    });
+
+                    view.setGraph(graphSnapshot);
+                } catch (err) {
+                    container.replaceChildren();
+                    const errorBox = document.createElement("div");
+                    errorBox.style.color = "red";
+                    errorBox.style.padding = "20px";
+                    const heading = document.createElement("h3");
+                    heading.textContent = "Visualizer Crash:";
+                    const message = document.createElement("p");
+                    message.textContent = err && err.message ? String(err.message) : String(err);
+                    errorBox.appendChild(heading);
+                    errorBox.appendChild(message);
+                    if (err && err.stack) {
+                        const stack = document.createElement("pre");
+                        stack.textContent = String(err.stack);
+                        errorBox.appendChild(stack);
+                    }
+                    container.appendChild(errorBox);
+                }
+            })();
+            </script>
+            """
+            .replace("__HTML_CONTAINER_ID__", safeHtmlContainerId)
+            .replace("__JS_CONTAINER_ID__", safeContainerId)
+            .replace("__JS_BUNDLE__", safeJsBundle)
+            .replace("__JSON_PAYLOAD__", safeJsonPayload);
+    }
+
+    /**
+     * Resolves the standalone {@code pgv-bundle.js} path using:
+     * <ol>
+     *   <li>System property {@value #BUNDLE_JS_PROPERTY}</li>
+     *   <li>Environment variable {@value #BUNDLE_JS_ENV}</li>
+     *   <li>Standard repository-relative and container paths</li>
+     * </ol>
+     */
+    static Path resolveBundlePath() throws IOException {
+        return resolveBundlePath(
+            System.getProperty(BUNDLE_JS_PROPERTY),
+            System.getenv(BUNDLE_JS_ENV),
+            DEFAULT_BUNDLE_CANDIDATES
+        );
+    }
+
+    static Path resolveBundlePath(String propertyOverride, String envOverride, List<String> candidates) throws IOException {
+        List<Path> checked = new ArrayList<>();
+
+        if (propertyOverride != null && !propertyOverride.isBlank()) {
+            Path p = Paths.get(propertyOverride);
+            checked.add(p);
+            if (Files.isRegularFile(p)) {
+                return p;
+            }
+            throw new IOException("PGV bundle specified by system property '" + BUNDLE_JS_PROPERTY + "' not found: " + p.toAbsolutePath());
+        }
+
+        if (envOverride != null && !envOverride.isBlank()) {
+            Path p = Paths.get(envOverride);
+            checked.add(p);
+            if (Files.isRegularFile(p)) {
+                return p;
+            }
+            throw new IOException("PGV bundle specified by environment variable '" + BUNDLE_JS_ENV + "' not found: " + p.toAbsolutePath());
+        }
+
+        for (String candidate : candidates) {
+            Path p = Paths.get(candidate);
+            checked.add(p);
+            if (Files.isRegularFile(p)) {
+                return p;
+            }
+        }
+
+        throw new IOException(
+            "Could not locate standalone PGV bundle (pgv-bundle.js). Checked: " + checked
+                + ". Run './postBuild' or 'pnpm run build:standalone' in the pgv directory, "
+                + "or set -D" + BUNDLE_JS_PROPERTY + "=/path/to/pgv-bundle.js."
+        );
+    }
+
+    /**
+     * Escapes a JSON string so it is safe to embed directly inside an HTML {@code <script>} element.
+     * Mirrors {@code @pgv/graph-core}'s {@code serializeJsonForHtml()} helper.
+     */
+    static String escapeJsonForHtmlScript(String json) {
+        StringBuilder sb = new StringBuilder(json.length() + 16);
+        for (int i = 0; i < json.length(); i++) {
+            char c = json.charAt(i);
+            switch (c) {
+                case '<' -> sb.append("\\u003c");
+                case '>' -> sb.append("\\u003e");
+                case '&' -> sb.append("\\u0026");
+                case '\u2028' -> sb.append("\\u2028");
+                case '\u2029' -> sb.append("\\u2029");
+                default -> sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    static String sanitizeBundleForInlineScript(String jsBundle) {
+        String withoutSourceMap = TRAILING_SOURCE_MAP.matcher(jsBundle).replaceFirst("");
+        return CLOSING_SCRIPT_TAG.matcher(withoutSourceMap).replaceAll("<\\\\/script");
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Internal JSON Serialization & Reflection Helpers
+    // -------------------------------------------------------------------------
+
+    private static void appendNode(StringBuilder sb, Node node) {
+        sb.append("{\"id\":");
+        appendJsonString(sb, String.valueOf(node.id()));
+
+        List<String> tags = collectValidTags(node.tags());
+        if (!tags.isEmpty()) {
+            sb.append(",\"tags\":");
+            appendStringArray(sb, tags);
+        }
+
+        Map<String, Object> attrs = encodeAttributes(node.attributes());
+        if (!attrs.isEmpty()) {
+            sb.append(",\"attributes\":");
+            appendAttributesObject(sb, attrs);
+        }
+        sb.append('}');
+    }
+
+    private static void appendEdge(StringBuilder sb, Edge edge) {
+        sb.append("{\"id\":");
+        appendJsonString(sb, String.valueOf(edge.id()));
+        sb.append(",\"source\":");
+        appendJsonString(sb, String.valueOf(edge.from().id()));
+        sb.append(",\"target\":");
+        appendJsonString(sb, String.valueOf(edge.to().id()));
+
+        List<String> tags = collectValidTags(edge.tags());
+        if (!tags.isEmpty()) {
+            sb.append(",\"tags\":");
+            appendStringArray(sb, tags);
+        }
+
+        Map<String, Object> attrs = encodeAttributes(edge.attributes());
+        if (!attrs.isEmpty()) {
+            sb.append(",\"attributes\":");
+            appendAttributesObject(sb, attrs);
+        }
+        sb.append('}');
+    }
+
+    private static List<String> collectValidTags(Iterable<String> rawTags) {
+        if (rawTags == null) {
+            return Collections.emptyList();
+        }
+        Set<String> valid = new LinkedHashSet<>();
+        for (String tag : rawTags) {
+            if (tag != null && !tag.isBlank()) {
+                valid.add(tag);
+            }
+        }
+        return valid.isEmpty() ? Collections.emptyList() : new ArrayList<>(valid);
+    }
+
+    private static Map<String, Object> encodeAttributes(AttributeMap attributeMap) {
+        if (attributeMap == null || attributeMap.isEmpty()) {
             return Collections.emptyMap();
         }
-        
-        Map<String, Object> unwrapped = new HashMap<>();
-        // Note: AttributeMap implements Map<String, AttributeValue>
+        Map<String, Object> encoded = new LinkedHashMap<>();
         for (Map.Entry<String, AttributeValue> entry : attributeMap.entrySet()) {
-            unwrapped.put(entry.getKey(), unwrapAttribute(entry.getValue()));
-        }
-        return unwrapped;
-    }
-
-    /**
-     * Adapts the dev.chpg.pg.api.Graph into an ExportGraph.
-     */
-    private static ExportGraph adaptGraph(Graph graph) {
-        List<PgvNode> pgvNodes = new ArrayList<>();
-        // NodeSet inherits from standard iterables/collections
-        for (Node node : graph.nodes()) {
-            // TagSet is a Set<String>
-            List<String> tags = new ArrayList<>(node.tags());
-            pgvNodes.add(new PgvNode(
-                String.valueOf(node.id()), // GraphElements have primitive int identity
-                tags, 
-                unwrapAttributes(node.attributes())
-            ));
-        }
-
-        List<PgvEdge> pgvEdges = new ArrayList<>();
-        // EdgeSet inherits from standard iterables/collections
-        for (Edge edge : graph.edges()) {
-            List<String> tags = new ArrayList<>(edge.tags());
-            pgvEdges.add(new PgvEdge(
-                String.valueOf(edge.id()),
-                String.valueOf(edge.from().id()), // Edges strictly dictate direction from->to
-                String.valueOf(edge.to().id()),
-                tags, 
-                unwrapAttributes(edge.attributes())
-            ));
-        }
-
-        return new PgvGraphSnapshot("jupyter-graph-" + System.currentTimeMillis(), 1L, pgvNodes, pgvEdges);
-    }
-
-    // -------------------------------------------------------------------------
-    // 3. Visualization & Rendering Layer
-    // -------------------------------------------------------------------------
-
-    public static void show(Graph graph) {
-        try {
-            // 1. Extract and Serialize
-            ExportGraph snapshot = adaptGraph(graph);
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            PgvExporter exporter = new PgvExporter();
-            exporter.exportGraph(snapshot, baos);
-            String jsonPayload = baos.toString(StandardCharsets.UTF_8);
-
-            // 2. Read Vite Bundles
-            // (Adjust these paths if your Docker container mounts them elsewhere)
-            String jsBundle = Files.readString(Paths.get("/home/jovyan/work/pgv/dist/pgv-bundle.js"))
-                                   .replace("</script>", "<\\/script>");
-            String cssBundle = Files.readString(Paths.get("/home/jovyan/work/pgv/dist/graph-core.css"));
-            
-            String containerId = "pgv-viz-" + System.currentTimeMillis();
-
-            // 3. Build HTML Output
-            String directHtml = """
-                <style>
-                    __CSS_BUNDLE__
-                </style>
-                <div id="__CONTAINER_ID__" style="width: 100%; max-width: 100%; height: 600px; border: 1px solid #ccc; border-radius: 8px; background: #fafafa; resize: vertical; overflow: hidden; box-sizing: border-box;"></div>
-                <script>
-                    __JS_BUNDLE__
-                </script>
-                <script>
-                    try {
-                        let payload = __JSON_PAYLOAD__;
-                        
-                        // Default fallback schema if 'pgv' expects one
-                        if (!payload.schema) {
-                            payload.schema = { nodes: {}, edges: {} };
-                        }
-                        
-                        const container = document.getElementById("__CONTAINER_ID__");
-                        const graphSnapshot = pgv.createGraphSnapshot(payload);
-                        const view = new pgv.GraphView(container, payload.schema, {
-                            layoutOptions: { nodeWidth: 240, nodeHeight: 94, layerSpacing: 152, nodeSpacing: 290, margin: 36 },
-                            usePanZoom: true,
-                            useThemeToggle: true
-                        });
-                        
-                        view.setGraph(graphSnapshot);
-                    } catch (err) {
-                        document.getElementById("__CONTAINER_ID__").innerHTML = "<div style='color:red; padding: 20px;'>" + 
-                            "<h3>Visualizer Crash:</h3>" + err.message + "<br><br><pre>" + err.stack + "</pre></div>";
-                    }
-                </script>
-                """
-                .replace("__CSS_BUNDLE__", cssBundle)
-                .replace("__CONTAINER_ID__", containerId)
-                .replace("__JS_BUNDLE__", jsBundle)
-                .replace("__JSON_PAYLOAD__", jsonPayload);
-
-            // 4. Invoke IJava Display via Reflection (Bypassing stubs)
-            Class<?> displayClass = Class.forName("io.github.spencerpark.ijava.runtime.Display");
-            
-            try {
-                // Try varargs signature
-                java.lang.reflect.Method displayVarargs = displayClass.getMethod("display", Object.class, String[].class);
-                displayVarargs.invoke(null, directHtml, new String[]{"text/html"});
-            } catch (NoSuchMethodException e) {
-                // Fallback to exact signature
-                java.lang.reflect.Method displayStrict = displayClass.getMethod("display", Object.class, String.class);
-                displayStrict.invoke(null, directHtml, "text/html");
+            String key = entry.getKey();
+            if (key == null || key.isBlank()) {
+                continue;
             }
+            Object value = encodeAttributeValue(entry.getValue());
+            if (value != null) {
+                encoded.put(key, value);
+            }
+        }
+        return encoded;
+    }
 
-        } catch (Exception e) {
-            throw new RuntimeException("Failed to render PGV graph", e);
+    private static void appendAttributesObject(StringBuilder sb, Map<String, Object> attributes) {
+        sb.append('{');
+        boolean first = true;
+        for (Map.Entry<String, Object> entry : attributes.entrySet()) {
+            if (!first) {
+                sb.append(',');
+            }
+            first = false;
+            appendJsonString(sb, entry.getKey());
+            sb.append(':');
+            appendJsonValue(sb, entry.getValue());
+        }
+        sb.append('}');
+    }
+
+    private static void appendJsonValue(StringBuilder sb, Object value) {
+        if (value instanceof String s) {
+            appendJsonString(sb, s);
+        } else if (value instanceof Boolean || value instanceof Integer || value instanceof Long || value instanceof Double) {
+            sb.append(value);
+        } else if (value instanceof Map<?, ?> map) {
+            sb.append('{');
+            boolean first = true;
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (entry.getValue() == null) {
+                    continue;
+                }
+                if (!first) {
+                    sb.append(',');
+                }
+                first = false;
+                appendJsonString(sb, String.valueOf(entry.getKey()));
+                sb.append(':');
+                appendJsonValue(sb, entry.getValue());
+            }
+            sb.append('}');
+        } else {
+            appendJsonString(sb, String.valueOf(value));
+        }
+    }
+
+    private static void appendStringArray(StringBuilder sb, List<String> items) {
+        sb.append('[');
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            appendJsonString(sb, items.get(i));
+        }
+        sb.append(']');
+    }
+
+    private static String escapeJsonStringLiteral(String s) {
+        StringBuilder sb = new StringBuilder(s.length() + 2);
+        appendJsonString(sb, s);
+        return escapeJsonForHtmlScript(sb.toString());
+    }
+
+    private static String escapeHtmlAttribute(String s) {
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '&' -> sb.append("&amp;");
+                case '"' -> sb.append("&quot;");
+                case '\'' -> sb.append("&#39;");
+                case '<' -> sb.append("&lt;");
+                case '>' -> sb.append("&gt;");
+                default -> sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static void appendJsonString(StringBuilder sb, String s) {
+        sb.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"' -> sb.append("\\\"");
+                case '\\' -> sb.append("\\\\");
+                case '\b' -> sb.append("\\b");
+                case '\f' -> sb.append("\\f");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                default -> {
+                    if (c < 0x20) {
+                        sb.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+                }
+            }
+        }
+        sb.append('"');
+    }
+
+    static void invokeIJavaDisplay(String html) throws Exception {
+        invokeDisplayClass("io.github.spencerpark.ijava.runtime.Display", html);
+    }
+
+    static void invokeDisplayClass(String displayClassName, String html) throws Exception {
+        Class<?> displayClass = Class.forName(displayClassName);
+        try {
+            Method displayVarargs = displayClass.getMethod("display", Object.class, String[].class);
+            displayVarargs.invoke(null, html, new String[]{"text/html"});
+        } catch (NoSuchMethodException e) {
+            Method displayStrict = displayClass.getMethod("display", Object.class, String.class);
+            displayStrict.invoke(null, html, "text/html");
         }
     }
 }
