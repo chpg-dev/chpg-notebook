@@ -69,6 +69,8 @@ notif = d["@jupyterlab/apputils-extension:notification"]
 assert notif["fetchNews"] == "false", notif
 assert notif["checkForUpdates"] is False, notif
 '
+    test -f "/opt/chpg-data/xinu.dgb"
+    test -f "${HOME}/data/xinu.dgb"
     test -f "${HOME}/pgv/dist/standalone/pgv-bundle.js"
     test -n "${IJAVA_CLASSPATH}"
     IFS=":" read -ra entries <<< "${IJAVA_CLASSPATH}"
@@ -79,9 +81,10 @@ assert notif["checkForUpdates"] is False, notif
     grep -q "java" <<< "${kernels}"
 EOF
 
-echo "==> [2/5] Executing GettingStarted.ipynb via real IJava kernel (downloading xinu.dgb from https://data.chpg.dev/xinu.dgb)..."
+echo "==> [2/5] Executing GettingStarted.ipynb offline (--network=none, matching MyBinder runtime) via real IJava kernel..."
 chmod 777 "${TMP_DIR}"
 docker run --rm \
+    --network=none \
     -v "${TMP_DIR}:/tmp/smoke-out" \
     "${IMAGE_TAG}" \
     jupyter nbconvert \

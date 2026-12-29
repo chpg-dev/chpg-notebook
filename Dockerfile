@@ -31,9 +31,10 @@ RUN adduser --disabled-password \
     --uid ${NB_UID} \
     ${NB_USER}
 
-# Create Python virtual environment for JupyterLab and IJava kernel
+# Create Python virtual environment and pre-cached sample dataset directory
 RUN python3 -m venv "${VIRTUAL_ENV}" \
-    && chown -R ${NB_UID}:${NB_UID} "${VIRTUAL_ENV}"
+    && mkdir -p /opt/chpg-data \
+    && chown -R ${NB_UID}:${NB_UID} "${VIRTUAL_ENV}" /opt/chpg-data
 ENV PATH="${VIRTUAL_ENV}/bin:${PATH}"
 
 USER ${NB_USER}
@@ -48,6 +49,9 @@ RUN curl -fsSL https://github.com/SpencerPark/IJava/releases/download/v1.3.0/ija
     && python3 /tmp/ijava-kernel/install.py --sys-prefix \
     && rm -rf /tmp/ijava.zip /tmp/ijava-kernel
 
+# Pre-cache the Xinu OS sample graph so MyBinder user pods (which restrict runtime egress) work offline
+RUN curl -fsSL https://data.chpg.dev/xinu.dgb -o /opt/chpg-data/xinu.dgb
+
 # Configure IJava classpath for pg, pg-algorithm, and pgv-display
 ENV IJAVA_CLASSPATH="${HOME}/pg/pg-api/build/libs/*:${HOME}/pg/pg-global/build/libs/*:${HOME}/pg/pg-multiverse/build/libs/*:${HOME}/pg/pg-io/build/libs/*:${HOME}/pg/pg-algorithm/build/libs/*:${HOME}/pgv-display/build/libs/*"
 
@@ -58,6 +62,7 @@ RUN mkdir -p "${HOME}/data" "${HOME}/notebooks" \
         "${HOME}/.jupyter/custom" \
         "${VIRTUAL_ENV}/etc/jupyter" \
         "${VIRTUAL_ENV}/share/jupyter/lab/settings" \
+    && ln -sf /opt/chpg-data/xinu.dgb "${HOME}/data/xinu.dgb" \
     && cp "${HOME}/config/jupyter_server_config.py" "${VIRTUAL_ENV}/etc/jupyter/jupyter_server_config.py" \
     && cp "${HOME}/config/jupyter_overrides.json" "${VIRTUAL_ENV}/share/jupyter/lab/settings/overrides.json" \
     && cp "${HOME}/config/custom.css" "${HOME}/.jupyter/custom/custom.css" \
