@@ -1,20 +1,5 @@
-# Compiled class file
+# Compiled class & package files
 *.class
-
-# Log file
-*.log
-
-# BlueJ files
-*.ctxt
-
-# Eclipse project files
-*.project
-*.settings
-
-# Mobile Tools for Java (J2ME)
-.mtj.tmp/
-
-# Package Files #
 *.jar
 *.war
 *.nar
@@ -23,13 +8,30 @@
 *.tar.gz
 *.rar
 
-# virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
+# Build & tool outputs
+build/
+.gradle/
+node_modules/
+test-results/
+playwright-report/
+
+# Logs & crash dumps
+*.log
 hs_err_pid*
 replay_pid*
 
-# notebook artifacts
-data/
-.ipynb_checkpoints
+# IDE files
+.idea/
+.vscode/
+*.iml
+.project
+.settings/
+.classpath
+.mtj.tmp/
+*.ctxt
 
-# build artifacts
-.pnpm-store
+# Notebook & local runtime artifacts
+data/
+notebooks/
+.ipynb_checkpoints/
+.pnpm-store/

@@ -1,0 +1,17 @@
+.git
+.github
+.gitignore
+.gitattributes
+.ipynb_checkpoints
+**/.ipynb_checkpoints
+data
+notebooks
+**/node_modules
+**/build
+**/dist
+**/target
+**/.gradle
+.pnpm-store
+test-results
+playwright-report
+*.log

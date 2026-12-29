@@ -5,6 +5,8 @@ import dev.chpg.pg.api.Edge;
 import dev.chpg.pg.api.Graph;
 import dev.chpg.pg.api.Node;
 import dev.chpg.pg.global.GlobalGraph;
+import dev.chpg.pg.io.DirectGraphBufferReader;
+import dev.chpg.pg.io.DirectGraphBufferWriter;
 import dev.chpg.pg.multiverse.ephemeral.EphemeralGraph;
 import dev.chpg.pg.multiverse.universe.Universe;
 import dev.chpg.pg.multiverse.universe.UniverseGraph;
@@ -12,10 +14,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.lang.reflect.Proxy;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -180,6 +185,106 @@ class PGVTest {
         assertTrue(json.contains("\"quoteAndNewline\":\"a\\\"b\\\\c\\nd\\te\\u0007\""));
     }
 
+    @Test
+    void toJsonSupportsEmptySchemaAndNullSchemaFallback() {
+        GlobalGraph graph = new GlobalGraph();
+
+        assertEquals(
+            "{\"schemaVersion\":1,\"schema\":{},\"nodes\":[],\"edges\":[]}",
+            PGV.toJson(graph, PGV.Schema.EMPTY)
+        );
+        assertEquals(PGV.toJson(graph, PGV.Schema.XCSG), PGV.toJson(graph, null));
+    }
+
+    @Test
+    void toJsonAndToHtmlRejectNullGraphAndBlankContainerId() {
+        GlobalGraph graph = new GlobalGraph();
+
+        assertThrows(NullPointerException.class, () -> PGV.toJson(null));
+        assertThrows(NullPointerException.class, () -> PGV.toHtml(null));
+        assertThrows(NullPointerException.class, () -> PGV.toHtml(graph, PGV.Schema.XCSG, null, "pgv-1"));
+        assertThrows(IllegalArgumentException.class, () -> PGV.toHtml(graph, PGV.Schema.XCSG, "var pgv={};", "   "));
+    }
+
+    @Test
+    void toJsonHandlesSelfLoopEdges() {
+        GlobalGraph graph = new GlobalGraph();
+        Node recursive = graph.factory().createNode();
+        graph.addNode(recursive);
+        recursive.attributes().put("XCSG.name", "factorial");
+
+        Edge selfCall = graph.factory().createEdge(recursive, recursive);
+        selfCall.tags().add("XCSG.Call");
+        graph.addEdge(selfCall);
+
+        String json = PGV.toJson(graph);
+        String id = String.valueOf(recursive.id());
+        assertTrue(json.contains("\"source\":\"" + id + "\",\"target\":\"" + id + "\""));
+    }
+
+    @Test
+    void toJsonIncludesMissingEdgeEndpointsDefensively() {
+        GlobalGraph fullGraph = new GlobalGraph();
+        Node from = fullGraph.factory().createNode();
+        Node to = fullGraph.factory().createNode();
+        fullGraph.addNode(from);
+        fullGraph.addNode(to);
+        from.attributes().put("XCSG.name", "caller");
+        to.attributes().put("XCSG.name", "callee");
+        Edge edge = fullGraph.factory().createEdge(from, to);
+        edge.tags().add("XCSG.Call");
+        fullGraph.addEdge(edge);
+
+        GlobalGraph emptyNodesGraph = new GlobalGraph();
+        Graph edgesOnlyView = (Graph) Proxy.newProxyInstance(
+            Graph.class.getClassLoader(),
+            new Class<?>[]{Graph.class},
+            (proxy, method, args) -> switch (method.getName()) {
+                case "nodes" -> emptyNodesGraph.nodes();
+                case "edges" -> fullGraph.edges();
+                default -> throw new UnsupportedOperationException(method.getName());
+            }
+        );
+
+        String json = PGV.toJson(edgesOnlyView);
+        assertTrue(json.contains("\"XCSG.name\":\"caller\""));
+        assertTrue(json.contains("\"XCSG.name\":\"callee\""));
+        assertTrue(json.contains("\"source\":\"" + from.id() + "\",\"target\":\"" + to.id() + "\""));
+    }
+
+    @Test
+    void directGraphBufferRoundTripFeedsIntoPgvToJson(@TempDir Path tempDir) throws IOException {
+        GlobalGraph original = new GlobalGraph();
+        Node file = original.factory().createNode();
+        Node fn = original.factory().createNode();
+        original.addNode(file);
+        original.addNode(fn);
+        file.tags().add("XCSG.File");
+        file.attributes().put("XCSG.name", "main.c");
+        fn.tags().add("XCSG.Function");
+        fn.attributes().put("XCSG.name", "freebuf");
+        fn.attributes().put("line", 42);
+        Edge contains = original.factory().createEdge(file, fn);
+        contains.tags().add("XCSG.Contains");
+        original.addEdge(contains);
+
+        Path dgbFile = tempDir.resolve("sample.dgb");
+        try (FileChannel out = FileChannel.open(dgbFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
+            DirectGraphBufferWriter.write(original, out);
+        }
+
+        GlobalGraph reloaded = new GlobalGraph();
+        try (FileChannel in = FileChannel.open(dgbFile, StandardOpenOption.READ)) {
+            DirectGraphBufferReader.read(in, reloaded, reloaded.factory(), reloaded.factory());
+        }
+
+        String json = PGV.toJson(reloaded);
+        assertTrue(json.contains("\"XCSG.name\":\"main.c\""));
+        assertTrue(json.contains("\"XCSG.name\":\"freebuf\""));
+        assertTrue(json.contains("\"line\":{\"integer\":42}"));
+        assertTrue(json.contains("\"XCSG.Contains\""));
+    }
+
     // -------------------------------------------------------------------------
     // HTML Generation, Escaping, Bundle Resolution & Reflection Tests
     // -------------------------------------------------------------------------
@@ -309,96 +414,17 @@ class PGVTest {
         Path pgvRoot = Paths.get("../pgv").toAbsolutePath().normalize();
         Path bundlePath = pgvRoot.resolve("dist/standalone/pgv-bundle.js");
         Path jsdomDir = pgvRoot.resolve("node_modules/jsdom");
-        assumeTrue(Files.isRegularFile(bundlePath), "Standalone pgv-bundle.js must be built for E2E JSDOM test");
-        assumeTrue(Files.isDirectory(jsdomDir), "pgv node_modules/jsdom must be installed for E2E JSDOM test");
+        boolean isCi = "true".equalsIgnoreCase(System.getenv("CI"));
+        if (isCi) {
+            assertTrue(Files.isRegularFile(bundlePath), "Standalone pgv-bundle.js must be built in CI for E2E JSDOM test");
+            assertTrue(Files.isDirectory(jsdomDir), "pgv node_modules/jsdom must be installed in CI for E2E JSDOM test");
+        } else {
+            assumeTrue(Files.isRegularFile(bundlePath), "Standalone pgv-bundle.js must be built for E2E JSDOM test");
+            assumeTrue(Files.isDirectory(jsdomDir), "pgv node_modules/jsdom must be installed for E2E JSDOM test");
+        }
 
         String jsBundle = Files.readString(bundlePath, StandardCharsets.UTF_8);
-
-        // 1. Rich XCSG graph with compound containment, call edge, and all AttributeValue types
-        GlobalGraph richGraph = new GlobalGraph();
-        Node parent = richGraph.factory().createNode();
-        Node childA = richGraph.factory().createNode();
-        Node childB = richGraph.factory().createNode();
-        richGraph.addNode(parent);
-        richGraph.addNode(childA);
-        richGraph.addNode(childB);
-
-        parent.tags().add("XCSG.File");
-        parent.attributes().put("XCSG.name", "xinu.c");
-
-        childA.tags().add("XCSG.Function");
-        childA.attributes().put("XCSG.name", "freebuf");
-        childA.attributes().put("line", 104);
-        childA.attributes().put("weight", 1.5);
-        childA.attributes().put("exported", true);
-        childA.attributes().put("digest", new byte[]{10, 20, 30});
-
-        childB.tags().add("XCSG.Function");
-        childB.attributes().put("label", "getmem");
-
-        Edge containsA = richGraph.factory().createEdge(parent, childA);
-        containsA.tags().add("XCSG.Contains");
-        richGraph.addEdge(containsA);
-
-        Edge containsB = richGraph.factory().createEdge(parent, childB);
-        containsB.tags().add("XCSG.Contains");
-        richGraph.addEdge(containsB);
-
-        Edge callEdge = richGraph.factory().createEdge(childA, childB);
-        callEdge.tags().add("XCSG.Call");
-        callEdge.attributes().put("callSite", 120);
-        richGraph.addEdge(callEdge);
-
-        // 2. Secondary independent graph for multi-instance isolation check
-        GlobalGraph secondaryGraph = new GlobalGraph();
-        Node secondaryNode = secondaryGraph.factory().createNode();
-        secondaryGraph.addNode(secondaryNode);
-        secondaryNode.attributes().put("XCSG.name", "helper");
-
-        // 3. Custom schema graph
-        GlobalGraph customGraph = new GlobalGraph();
-        Node customParent = customGraph.factory().createNode();
-        Node customChild = customGraph.factory().createNode();
-        customGraph.addNode(customParent);
-        customGraph.addNode(customChild);
-        customParent.attributes().put("displayTitle", "Custom Container Title");
-        customChild.attributes().put("displayTitle", "Custom Child");
-        Edge customContains = customGraph.factory().createEdge(customParent, customChild);
-        customContains.tags().add("custom.owns");
-        customGraph.addEdge(customContains);
-        PGV.Schema customSchema = new PGV.Schema(List.of("custom.owns"), List.of("displayTitle"));
-
-        // 4. XSS / script-breakout graph
-        GlobalGraph xssGraph = new GlobalGraph();
-        Node xssNode = xssGraph.factory().createNode();
-        xssGraph.addNode(xssNode);
-        xssNode.attributes().put("XCSG.name", "</script><img src=x onerror=\"window.__pgvXssTriggered=true\">");
-
-        String richContainerId = "pgv-rich-cell";
-        String secondaryContainerId = "pgv-secondary-cell";
-        String customContainerId = "pgv-custom-cell";
-        String xssContainerId = "pgv-xss-cell";
-
-        String fixturesJson = "{"
-            + "\"richJson\":" + quoteJson(PGV.toJson(richGraph)) + ","
-            + "\"richHtml\":" + quoteJson(PGV.toHtml(richGraph, PGV.Schema.XCSG, jsBundle, richContainerId)) + ","
-            + "\"richContainerId\":" + quoteJson(richContainerId) + ","
-            + "\"parentNodeId\":" + quoteJson(String.valueOf(parent.id())) + ","
-            + "\"childANodeId\":" + quoteJson(String.valueOf(childA.id())) + ","
-            + "\"childBNodeId\":" + quoteJson(String.valueOf(childB.id())) + ","
-            + "\"callEdgeId\":" + quoteJson(String.valueOf(callEdge.id())) + ","
-            + "\"secondaryHtml\":" + quoteJson(PGV.toHtml(secondaryGraph, PGV.Schema.XCSG, jsBundle, secondaryContainerId)) + ","
-            + "\"secondaryContainerId\":" + quoteJson(secondaryContainerId) + ","
-            + "\"secondaryNodeId\":" + quoteJson(String.valueOf(secondaryNode.id())) + ","
-            + "\"customSchemaJson\":" + quoteJson(PGV.toJson(customGraph, customSchema)) + ","
-            + "\"customSchemaHtml\":" + quoteJson(PGV.toHtml(customGraph, customSchema, jsBundle, customContainerId)) + ","
-            + "\"customSchemaContainerId\":" + quoteJson(customContainerId) + ","
-            + "\"customParentId\":" + quoteJson(String.valueOf(customParent.id())) + ","
-            + "\"xssJson\":" + quoteJson(PGV.toJson(xssGraph)) + ","
-            + "\"xssHtml\":" + quoteJson(PGV.toHtml(xssGraph, PGV.Schema.XCSG, jsBundle, xssContainerId)) + ","
-            + "\"xssContainerId\":" + quoteJson(xssContainerId) + ","
-            + "\"xssNodeId\":" + quoteJson(String.valueOf(xssNode.id()))
-            + "}";
+        String fixturesJson = PGVTestFixtures.buildFixturesJson(jsBundle);
 
         Path fixturesFile = tempDir.resolve("fixtures.json");
         Files.writeString(fixturesFile, fixturesJson, StandardCharsets.UTF_8);
@@ -421,31 +447,5 @@ class PGVTest {
         int end = html.indexOf('"', start + 4);
         assertTrue(end > start + 4);
         return html.substring(start + 4, end);
-    }
-
-    private static String quoteJson(String s) {
-        StringBuilder sb = new StringBuilder(s.length() + 16);
-        sb.append('"');
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            switch (c) {
-                case '"' -> sb.append("\\\"");
-                case '\\' -> sb.append("\\\\");
-                case '\b' -> sb.append("\\b");
-                case '\f' -> sb.append("\\f");
-                case '\n' -> sb.append("\\n");
-                case '\r' -> sb.append("\\r");
-                case '\t' -> sb.append("\\t");
-                default -> {
-                    if (c < 0x20) {
-                        sb.append(String.format("\\u%04x", (int) c));
-                    } else {
-                        sb.append(c);
-                    }
-                }
-            }
-        }
-        sb.append('"');
-        return sb.toString();
     }
 }

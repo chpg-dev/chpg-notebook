@@ -1,47 +1,77 @@
 # chpg-notebook
 
-[![Launch Binder](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/chpg-dev/chpg-notebook/main) [![Launch Binder Lab](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/chpg-dev/chpg-notebook/main?urlpath=lab)
+[![CI](https://github.com/chpg-dev/chpg-notebook/actions/workflows/ci.yml/badge.svg)](https://github.com/chpg-dev/chpg-notebook/actions/workflows/ci.yml)
+[![Launch Binder](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/chpg-dev/chpg-notebook/main)
+[![Launch Binder Lab](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/chpg-dev/chpg-notebook/main?urlpath=lab)
 
-A [Binder](https://mybinder.org/) compatible repository to try out the chpg-notebook environment with just a web browser. Depending on if the docker image is already built, spawning the notebook may take some time and so please be patient with it.
+Interactive JupyterLab environment for exploring and visualizing program graphs with **[pg](https://github.com/benjholla/pg)** (Java property graph engine), **[pgv](https://github.com/benjholla/pgv)** (`@pgv/graph-core` interactive visualizer), and the **IJava** Jupyter kernel.
 
-Support for Jupyter Notebook 
+Works on [MyBinder](https://mybinder.org/) in the browser or locally with Docker Compose.
+
+## Architecture
+
+| Component | Role |
+|---|---|
+| `pg/` (submodule) | Java property graph engine (`pg-api`, `pg-global`, `pg-multiverse`, `pg-io`, `pg-algorithm`) |
+| `pgv/` (submodule) | TypeScript graph layout & SVG/HTML renderer built into `pgv/dist/standalone/pgv-bundle.js` |
+| `pgv-display/` | Thin Java-to-Jupyter HTML bridge (`dev.chpg.notebook.ui.PGV.show(graph)`) |
+| `GettingStarted.ipynb` | Walkthrough notebook that auto-downloads `xinu.dgb`, queries `GlobalGraph` & `UniverseGraph`, and renders inline with `PGV.show(...)` |
 
 ## Prerequisites
+
 - Git
-- Docker
-- Docker Compose
+- Docker & Docker Compose
 
-## Setup
-Clone the repository with its submodules:
+## Quick Start (Docker Compose)
+
+1. Clone the repository with its submodules:
+
+   ```bash
+   git clone --recurse-submodules https://github.com/chpg-dev/chpg-notebook.git
+   cd chpg-notebook
+   ```
+
+   If you already cloned without submodules:
+
+   ```bash
+   git submodule update --init --recursive
+   ```
+
+2. Build and start JupyterLab:
+
+   ```bash
+   docker compose up --build
+   ```
+
+3. Open JupyterLab in your browser at:
+
+   ```text
+   http://127.0.0.1:8888/lab
+   ```
+
+4. Open `GettingStarted.ipynb` and run all cells. The notebook automatically downloads the cached Xinu OS sample graph (`https://data.chpg.dev/xinu.dgb`) into `data/xinu.dgb` on first run.
+
+## Sample Data & Custom `.dgb` Files
+
+- **Sample dataset:** `https://data.chpg.dev/xinu.dgb` (downloaded automatically by `GettingStarted.ipynb` into `data/xinu.dgb`).
+- **Custom datasets:** Place or upload `.dgb` (Direct Graph Buffer) files into `data/` (persisted via Docker volume). DGB files can be exported from Atlas using [chpg-atlas](https://github.com/benjholla/chpg-atlas).
+- **Custom notebooks:** Save notebooks in `notebooks/` to persist them across container restarts.
+
+## Local Development & Testing
+
+Requirements for running tests directly on your host: JDK 17, Node.js 22+, and `pnpm` (v10+).
+
 ```bash
-git clone --recurse-submodules git@github.com:chpg-dev/chpg-notebook.git
+# 1. Build pg core modules, pgv standalone bundle, and pgv-display
+./postBuild
+
+# 2. Run Java unit tests + JSDOM end-to-end integration tests
+(cd pgv-display && ./gradlew test)
+
+# 3. Run real Chromium browser integration tests (Playwright via pgv)
+(cd pgv && pnpm exec playwright install chromium)
+node scripts/test-browser.mjs
+
+# 4. Run full Docker + IJava kernel + GettingStarted.ipynb + JupyterLab smoke test
+./scripts/smoke-test-docker.sh
 ```
-If you have already cloned the repository without submodules, you can initialize them with:
-```bash
-git submodule update --init --recursive
-```
-
-## Build and Run
-Build and start the Jupyter Notebook environment using Docker Compose:
-```bash
-docker compose up --build
-```
-*(Note: If you are using an older version of Docker, you might need to use `docker-compose up --build` instead.)*
-
-This will:
-1. Build the Docker image with Java, Python, Node.js, JupyterLab, and the IJava kernel.
-2. Build the `pg` engine (Java) and `pgv` visualizer (TypeScript) submodules inside the container.
-3. Start the JupyterLab server on port 8888.
-
-## Testing and Access
-To access the notebook, look at the terminal output after running the docker command. You will see a URL that looks like:
-```
-http://127.0.0.1:8888/lab?token=<your_token>
-```
-Open this link in your browser to access the JupyterLab environment and test the notebooks.
-
-## Uploading Data
-
-You can upload `.dgb` (Direct Graph Buffer) format files to the `data` directory using the Jupyter Notebook upload button.
-
-Note that DGB files can be exported from Atlas (e.g., the Xinu operating system) using [chpg-atlas](https://github.com/benjholla/chpg-atlas).
