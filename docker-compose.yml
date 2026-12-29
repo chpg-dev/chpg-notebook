@@ -4,7 +4,17 @@ services:
       context: .
       dockerfile: Dockerfile
     ports:
-      - "8888:8888"
+      # Bind to localhost by default; set JUPYTER_BIND=0.0.0.0 (with JUPYTER_PASSWORD or JUPYTER_TOKEN) for remote access
+      - "${JUPYTER_BIND:-127.0.0.1}:${JUPYTER_PORT:-8888}:8888"
+    environment:
+      # Local loopback dev defaults to passwordless; setting JUPYTER_PASSWORD, JUPYTER_PASSWORD_HASH, or JUPYTER_TOKEN automatically enables auth
+      - JUPYTER_ALLOW_UNAUTHENTICATED=${JUPYTER_ALLOW_UNAUTHENTICATED:-true}
+      - JUPYTER_PASSWORD=${JUPYTER_PASSWORD:-}
+      - JUPYTER_PASSWORD_HASH=${JUPYTER_PASSWORD_HASH:-}
+      - JUPYTER_TOKEN=${JUPYTER_TOKEN:-}
+      - JUPYTER_BASE_URL=${JUPYTER_BASE_URL:-}
+      - JUPYTER_ALLOW_ORIGIN=${JUPYTER_ALLOW_ORIGIN:-}
+      - JUPYTER_TRUST_XHEADERS=${JUPYTER_TRUST_XHEADERS:-false}
     volumes:
       # Persist user datasets and custom notebooks across container restarts
       - ./data:/home/jovyan/data

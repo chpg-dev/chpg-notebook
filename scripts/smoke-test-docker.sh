@@ -5,7 +5,9 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE_TAG="${IMAGE_TAG:-chpg-notebook:ci-smoke}"
 SKIP_BUILD=false
 SMOKE_PORT="${SMOKE_PORT:-18888}"
+SMOKE_AUTH_PORT="${SMOKE_AUTH_PORT:-18889}"
 CONTAINER_NAME="chpg-notebook-smoke-$$"
+AUTH_CONTAINER_NAME="chpg-notebook-smoke-auth-$$"
 TMP_DIR="$(mktemp -d)"
 
 for arg in "$@"; do
@@ -24,21 +26,38 @@ for arg in "$@"; do
 done
 
 cleanup() {
-    docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
+    docker rm -f "${CONTAINER_NAME}" "${AUTH_CONTAINER_NAME}" >/dev/null 2>&1 || true
     rm -rf "${TMP_DIR}"
 }
 trap cleanup EXIT
+
+wait_for_api() {
+    local port="$1"
+    local container="$2"
+    for _ in $(seq 1 30); do
+        if curl -fsS "http://127.0.0.1:${port}/api" >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 1
+    done
+    echo "Error: Jupyter server (${container}) did not become ready on port ${port}" >&2
+    docker logs "${container}" >&2 || true
+    return 1
+}
 
 if [ "${SKIP_BUILD}" = false ]; then
     echo "==> Building Docker image (${IMAGE_TAG})..."
     docker build -t "${IMAGE_TAG}" "${ROOT_DIR}"
 fi
 
-echo "==> [1/4] Checking container user, JDK 17, IJAVA_CLASSPATH, and pgv standalone bundle..."
+echo "==> [1/5] Checking container user, JDK 17, MyBinder notebook binary, IJAVA_CLASSPATH, and pgv bundle..."
 docker run --rm "${IMAGE_TAG}" bash -euo pipefail -c '
     test "$(id -un)" = "jovyan"
     java_ver="$(java -version 2>&1)"
     grep -qE "version \"17\." <<< "${java_ver}"
+    jupyter lab --version >/dev/null
+    jupyter notebook --version >/dev/null
+    test -f "${VIRTUAL_ENV}/etc/jupyter/jupyter_server_config.py"
     test -f "${HOME}/pgv/dist/standalone/pgv-bundle.js"
     test -n "${IJAVA_CLASSPATH}"
     IFS=":" read -ra entries <<< "${IJAVA_CLASSPATH}"
@@ -49,7 +68,7 @@ docker run --rm "${IMAGE_TAG}" bash -euo pipefail -c '
     grep -q "java" <<< "${kernels}"
 '
 
-echo "==> [2/4] Executing GettingStarted.ipynb via real IJava kernel (downloading xinu.dgb from https://data.chpg.dev/xinu.dgb)..."
+echo "==> [2/5] Executing GettingStarted.ipynb via real IJava kernel (downloading xinu.dgb from https://data.chpg.dev/xinu.dgb)..."
 chmod 777 "${TMP_DIR}"
 docker run --rm \
     -v "${TMP_DIR}:/tmp/smoke-out" \
@@ -60,39 +79,49 @@ docker run --rm \
         --output /tmp/smoke-out/executed.ipynb \
         --ExecutePreprocessor.timeout=180
 
-echo "==> [3/4] Validating executed notebook outputs & extracted PGV HTML..."
+echo "==> [3/5] Validating executed notebook outputs & extracted PGV HTML..."
 node "${ROOT_DIR}/scripts/verify-executed-notebook.mjs" \
     "${TMP_DIR}/executed.ipynb" \
     "${TMP_DIR}/getting-started-pgv.html"
 
 if [ -d "${ROOT_DIR}/pgv/node_modules/playwright" ]; then
-    echo "==> [3b/4] Rendering extracted GettingStarted.ipynb PGV HTML in real headless Chromium..."
+    echo "==> [3b/5] Rendering extracted GettingStarted.ipynb PGV HTML in real headless Chromium..."
     node "${ROOT_DIR}/scripts/test-browser.mjs" --html "${TMP_DIR}/getting-started-pgv.html"
 fi
 
-echo "==> [4/4] Starting JupyterLab server and verifying HTTP endpoints..."
+echo "==> [4/5] Verifying unauthenticated local-dev JupyterLab mode (JUPYTER_ALLOW_UNAUTHENTICATED=true)..."
 docker run -d \
     --name "${CONTAINER_NAME}" \
+    -e JUPYTER_ALLOW_UNAUTHENTICATED=true \
     -p "127.0.0.1:${SMOKE_PORT}:8888" \
     "${IMAGE_TAG}" >/dev/null
 
-ready=false
-for _ in $(seq 1 30); do
-    if curl -fsS "http://127.0.0.1:${SMOKE_PORT}/api/status" >/dev/null 2>&1; then
-        ready=true
-        break
-    fi
-    sleep 1
-done
-
-if [ "${ready}" != true ]; then
-    echo "Error: JupyterLab did not become ready on port ${SMOKE_PORT}" >&2
-    docker logs "${CONTAINER_NAME}" >&2 || true
-    exit 1
-fi
-
+wait_for_api "${SMOKE_PORT}" "${CONTAINER_NAME}"
+curl -fsS "http://127.0.0.1:${SMOKE_PORT}/api/status" >/dev/null
 kernelspecs_json="$(curl -fsS "http://127.0.0.1:${SMOKE_PORT}/api/kernelspecs")"
 grep -q '"java"' <<< "${kernelspecs_json}"
 curl -fsS -o /dev/null "http://127.0.0.1:${SMOKE_PORT}/lab"
 
-echo "==> All Docker + IJava + GettingStarted.ipynb + JupyterLab smoke checks passed."
+echo "==> [5/5] Verifying self-hosted password-protected mode (JUPYTER_PASSWORD overrides JUPYTER_ALLOW_UNAUTHENTICATED)..."
+docker run -d \
+    --name "${AUTH_CONTAINER_NAME}" \
+    -e JUPYTER_ALLOW_UNAUTHENTICATED=true \
+    -e JUPYTER_PASSWORD=ci-smoke-secret \
+    -p "127.0.0.1:${SMOKE_AUTH_PORT}:8888" \
+    "${IMAGE_TAG}" >/dev/null
+
+wait_for_api "${SMOKE_AUTH_PORT}" "${AUTH_CONTAINER_NAME}"
+status_code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${SMOKE_AUTH_PORT}/api/status")"
+if [ "${status_code}" != "403" ]; then
+    echo "Error: Expected HTTP 403 on /api/status with JUPYTER_PASSWORD set, got ${status_code}" >&2
+    docker logs "${AUTH_CONTAINER_NAME}" >&2 || true
+    exit 1
+fi
+kernels_code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${SMOKE_AUTH_PORT}/api/kernelspecs")"
+if [ "${kernels_code}" != "403" ]; then
+    echo "Error: Expected HTTP 403 on /api/kernelspecs with JUPYTER_PASSWORD set, got ${kernels_code}" >&2
+    docker logs "${AUTH_CONTAINER_NAME}" >&2 || true
+    exit 1
+fi
+
+echo "==> All Docker + MyBinder + IJava + GettingStarted.ipynb + JupyterLab (unauth & password) smoke checks passed."

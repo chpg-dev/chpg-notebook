@@ -31,6 +31,8 @@ replay_pid*
 *.ctxt
 
 # Notebook & local runtime artifacts
+.env
+.env.*
 data/*
 !data/.gitkeep
 notebooks/*
