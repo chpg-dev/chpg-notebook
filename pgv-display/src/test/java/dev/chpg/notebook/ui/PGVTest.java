@@ -324,6 +324,9 @@ class PGVTest {
         String html = PGV.toHtml(graph, PGV.Schema.XCSG, "var pgv = {};", "pgv-test-1");
 
         assertTrue(html.contains("id=\"pgv-test-1\""));
+        assertTrue(html.contains("role=\"region\""), "Container must expose an accessible region role");
+        assertTrue(html.contains("clamp(320px, 60dvh, 600px)"), "Container must use responsive dynamic viewport height");
+        assertTrue(html.contains("controlsCollapsed: isCompactViewport"), "Must auto-collapse controls on compact/mobile viewports");
         assertTrue(html.contains("(() => {"), "Inline script must be scoped in an IIFE to prevent global collisions");
         assertTrue(html.contains("onNodeClick:"), "Must wire onNodeClick for node selection");
         assertTrue(html.contains("onEdgeClick:"), "Must wire onEdgeClick for edge selection");

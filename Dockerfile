@@ -54,8 +54,15 @@ ENV IJAVA_CLASSPATH="${HOME}/pg/pg-api/build/libs/*:${HOME}/pg/pg-global/build/l
 # Copy repository (including submodules) and build all notebook dependencies into the image
 COPY --chown=${NB_UID}:${NB_UID} . ${HOME}
 
-RUN mkdir -p "${HOME}/data" "${HOME}/notebooks" "${VIRTUAL_ENV}/etc/jupyter" \
+RUN mkdir -p "${HOME}/data" "${HOME}/notebooks" \
+        "${HOME}/.jupyter/custom" \
+        "${VIRTUAL_ENV}/etc/jupyter" \
+        "${VIRTUAL_ENV}/share/jupyter/lab/settings" \
+        "${VIRTUAL_ENV}/share/jupyter/notebook/settings" \
     && cp "${HOME}/config/jupyter_server_config.py" "${VIRTUAL_ENV}/etc/jupyter/jupyter_server_config.py" \
+    && cp "${HOME}/config/jupyter_overrides.json" "${VIRTUAL_ENV}/share/jupyter/lab/settings/overrides.json" \
+    && cp "${HOME}/config/jupyter_overrides.json" "${VIRTUAL_ENV}/share/jupyter/notebook/settings/overrides.json" \
+    && cp "${HOME}/config/custom.css" "${HOME}/.jupyter/custom/custom.css" \
     && chmod +x "${HOME}/postBuild" "${HOME}/pg/gradlew" "${HOME}/pgv-display/gradlew" \
     && POSTBUILD_JAVA_TOOL=javac ./postBuild \
     && rm -rf "${HOME}/pgv/node_modules" "${HOME}/.local/share/pnpm/store" "${HOME}/.gradle"

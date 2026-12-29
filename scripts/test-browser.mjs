@@ -38,6 +38,7 @@ function buildJupyterShellHtml(cellsHtml) {
 <html lang="en">
 <head>
   <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>PGV Jupyter Browser Verification</title>
   <style>
     :root {
@@ -304,6 +305,48 @@ async function verifyFixtures(browser, fixturesPath) {
     );
 
     assert.deepEqual(errors, [], `Unexpected browser errors on custom/XSS page:\n${errors.join("\n")}`);
+    await context.close();
+  }
+
+  // -------------------------------------------------------------------------
+  // 3. Mobile viewport (390x844) responsive sizing & collapsed controls check
+  // -------------------------------------------------------------------------
+  {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const page = await context.newPage();
+
+    const errors = [];
+    page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") {
+        errors.push(`console.error: ${msg.text()}`);
+      }
+    });
+
+    await page.setContent(buildJupyterShellHtml([fixtures.richHtml]), { waitUntil: "load" });
+
+    const c1 = page.locator(`#${fixtures.richContainerId}`);
+    const containerBox = await assertPositiveBox(c1, "mobile container");
+    assert.ok(
+      containerBox.height <= 520,
+      `Expected mobile container height <= 520px (60dvh of 844px), got ${containerBox.height}px`,
+    );
+
+    const hasHorizontalOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 1,
+    );
+    assert.equal(hasHorizontalOverflow, false, "Mobile page must not horizontally overflow");
+
+    const expandControlsBtn = c1.locator('button[aria-label="Expand Controls"][aria-expanded="false"]');
+    await assertPositiveBox(expandControlsBtn, "mobile collapsed controls toggle");
+    await expandControlsBtn.click();
+    await assertPositiveBox(c1.locator(".pgv-search-toggle-btn"), "expanded mobile search button");
+
+    assert.deepEqual(errors, [], `Unexpected browser errors on mobile viewport:\n${errors.join("\n")}`);
     await context.close();
   }
 

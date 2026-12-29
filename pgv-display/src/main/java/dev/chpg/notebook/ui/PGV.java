@@ -313,7 +313,7 @@ public class PGV {
         // Standalone @pgv/graph-core bundle (dist/standalone/pgv-bundle.js) inlines base CSS
         // and exposes window.pgv (including GraphView, createGraphSnapshot, XCSG_SCHEMA, injectStyles).
         return """
-            <div id="__HTML_CONTAINER_ID__" class="pgv-notebook-container" style="width: 100%; max-width: 100%; height: 600px; border: 1px solid var(--jp-border-color1, #ccc); border-radius: 8px; resize: vertical; overflow: hidden; box-sizing: border-box;"></div>
+            <div id="__HTML_CONTAINER_ID__" class="pgv-notebook-container" role="region" aria-label="Interactive graph visualization" style="width: 100%; max-width: 100%; height: clamp(320px, 60vh, 600px); height: clamp(320px, 60dvh, 600px); min-height: 280px; border: 1px solid var(--jp-border-color1, #ccc); border-radius: 8px; resize: vertical; overflow: hidden; box-sizing: border-box;"></div>
             <script>
             if (typeof window.pgv === "undefined") {
             __JS_BUNDLE__
@@ -336,6 +336,9 @@ public class PGV {
                     const schema = payload.schema ?? pgv.XCSG_SCHEMA;
                     const graphSnapshot = pgv.createGraphSnapshot(payload);
 
+                    const isCompactViewport = (container.clientWidth > 0 && container.clientWidth < 640)
+                        || (typeof window.matchMedia === "function" && window.matchMedia("(max-width: 640px)").matches);
+
                     let currentSelection = { nodes: new Set(), edges: new Set() };
                     let view = null;
 
@@ -354,6 +357,7 @@ public class PGV {
                         selection: currentSelection,
                         usePanZoom: true,
                         useThemeToggle: true,
+                        controlsCollapsed: isCompactViewport,
                         onNodeClick: (nodeId) => {
                             const nodes = new Set(currentSelection.nodes);
                             if (nodes.has(nodeId)) {

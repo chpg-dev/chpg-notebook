@@ -48,3 +48,13 @@ if allow_origin:
 
 if _env_truthy("JUPYTER_TRUST_XHEADERS"):
     c.ServerApp.trust_xheaders = True
+
+# Disable first-launch Jupyter announcements / update checks
+c.LabApp.news_url = None
+c.LabApp.check_for_updates_class = "jupyterlab.NeverCheckForUpdate"
+c.JupyterNotebookApp.news_url = None
+c.JupyterNotebookApp.check_for_updates_class = "jupyterlab.NeverCheckForUpdate"
+
+# Load mobile-friendly responsive overrides from ~/.jupyter/custom/custom.css
+c.LabApp.custom_css = True
+c.JupyterNotebookApp.custom_css = True

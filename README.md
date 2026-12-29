@@ -1,8 +1,8 @@
 # chpg-notebook
 
 [![CI](https://github.com/chpg-dev/chpg-notebook/actions/workflows/ci.yml/badge.svg)](https://github.com/chpg-dev/chpg-notebook/actions/workflows/ci.yml)
-[![Launch Binder](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/chpg-dev/chpg-notebook/main)
-[![Launch Binder Lab](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/chpg-dev/chpg-notebook/main?urlpath=lab)
+[![Launch Binder](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/chpg-dev/chpg-notebook/main?urlpath=notebooks/GettingStarted.ipynb)
+[![Launch Binder Lab](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/chpg-dev/chpg-notebook/main?urlpath=lab/tree/GettingStarted.ipynb)
 
 Interactive JupyterLab environment for exploring and visualizing program graphs with **[pg](https://github.com/benjholla/pg)** (Java property graph engine), **[pgv](https://github.com/benjholla/pgv)** (`@pgv/graph-core` interactive visualizer), and the **IJava** Jupyter kernel.
 
@@ -15,7 +15,7 @@ Supports zero-config online demos on **[MyBinder](https://mybinder.org/) / Binde
 | `pg/` (submodule) | Java property graph engine (`pg-api`, `pg-global`, `pg-multiverse`, `pg-io`, `pg-algorithm`) |
 | `pgv/` (submodule) | TypeScript graph layout & SVG/HTML renderer built into `pgv/dist/standalone/pgv-bundle.js` |
 | `pgv-display/` | Thin Java-to-Jupyter HTML bridge (`dev.chpg.notebook.ui.PGV.show(graph)`) |
-| `config/jupyter_server_config.py` | Environment-driven auth & reverse-proxy config for local and self-hosted runs |
+| `config/` | Jupyter server auth/reverse-proxy config, first-launch notification overrides, and mobile-friendly CSS |
 | `GettingStarted.ipynb` | Walkthrough notebook that auto-downloads `xinu.dgb`, queries `GlobalGraph` & `UniverseGraph`, and renders inline with `PGV.show(...)` |
 
 ## Prerequisites
@@ -61,7 +61,7 @@ Supports zero-config online demos on **[MyBinder](https://mybinder.org/) / Binde
 
 ### Online Demo (MyBinder / BinderHub)
 
-Click either **Launch Binder** badge above to launch a hosted session with no setup. The `Dockerfile` satisfies Binder's `repo2docker` contract (`NB_USER=jovyan`, `NB_UID=1000`, `jupyterlab` + `notebook` installed, pre-built artifacts in `$HOME`, `IJAVA_CLASSPATH` baked into `ENV`). BinderHub overrides `CMD` with its own per-session token, so no static password is set or needed.
+Click either **Launch Binder** badge above to launch a hosted session with no setup—**Launch Binder** opens the streamlined single-document Notebook 7 view directly to `GettingStarted.ipynb` (recommended on phones/tablets), while **Launch Binder Lab** opens the full JupyterLab IDE. The `Dockerfile` satisfies Binder's `repo2docker` contract (`NB_USER=jovyan`, `NB_UID=1000`, `jupyterlab` + `notebook` installed, pre-built artifacts in `$HOME`, `IJAVA_CLASSPATH` baked into `ENV`, and first-launch news/update prompts pre-disabled). BinderHub overrides `CMD` with its own per-session token, so no static password is set or needed.
 
 ### Self-Hosted Deployments (Optional Password / Token / Reverse Proxy)
 
