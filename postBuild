@@ -2,33 +2,107 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+JAVA_TOOL="${POSTBUILD_JAVA_TOOL:-gradle}"
 
-echo "==> Building pg core modules..."
-if [ ! -f "${ROOT_DIR}/pg/gradlew" ]; then
-    echo "Error: ${ROOT_DIR}/pg/gradlew not found. Initialize submodules first:" >&2
-    echo "  git submodule update --init --recursive" >&2
-    exit 1
-fi
-(
-    cd "${ROOT_DIR}/pg"
-    ./gradlew --configure-on-demand \
-        :pg-api:assemble \
-        :pg-global:assemble \
-        :pg-multiverse:assemble \
-        :pg-io:assemble \
-        :pg-algorithm:assemble
-)
+build_java_module_javac() {
+    local module_dir="$1"
+    local jar_name="$2"
+    local classpath="${3:-}"
+
+    local src_dir="${module_dir}/src/main/java"
+    local res_dir="${module_dir}/src/main/resources"
+    local classes_dir="${module_dir}/build/classes/java/main"
+    local libs_dir="${module_dir}/build/libs"
+    local sources_list
+    sources_list="$(mktemp)"
+
+    find "${src_dir}" -type f -name '*.java' -not -path '*/.ipynb_checkpoints/*' | sort > "${sources_list}"
+    if [ ! -s "${sources_list}" ]; then
+        rm -f "${sources_list}"
+        echo "Error: No Java sources found in ${src_dir}" >&2
+        exit 1
+    fi
+
+    rm -rf "${classes_dir}" "${libs_dir}"
+    mkdir -p "${classes_dir}" "${libs_dir}"
+
+    local javac_args=(--release 17 -encoding UTF-8 -d "${classes_dir}")
+    if [ -n "${classpath}" ]; then
+        javac_args+=(-cp "${classpath}")
+    fi
+
+    javac "${javac_args[@]}" @"${sources_list}"
+    rm -f "${sources_list}"
+
+    if [ -d "${res_dir}" ]; then
+        cp -R "${res_dir}/." "${classes_dir}/"
+    fi
+
+    jar --create --file "${libs_dir}/${jar_name}" -C "${classes_dir}" .
+}
+
+build_java_with_javac() {
+    echo "==> Building pg core modules with javac..."
+    local pg_modules=(pg-api pg-global pg-multiverse pg-io pg-algorithm)
+    local cp=""
+    for mod in "${pg_modules[@]}"; do
+        local mod_dir="${ROOT_DIR}/pg/${mod}"
+        if [ ! -d "${mod_dir}/src/main/java" ]; then
+            echo "Error: ${mod_dir}/src/main/java not found. Initialize submodules first:" >&2
+            echo "  git submodule sync --recursive && git submodule update --init --recursive" >&2
+            exit 1
+        fi
+        build_java_module_javac "${mod_dir}" "${mod}.jar" "${cp}"
+        cp="${cp:+${cp}:}${mod_dir}/build/libs/${mod}.jar"
+    done
+
+    echo "==> Building pgv-display with javac..."
+    build_java_module_javac "${ROOT_DIR}/pgv-display" "pgv-display.jar" "${cp}"
+}
+
+build_java_with_gradle() {
+    local gradle_flags=()
+    if [ "${CI:-}" = "true" ]; then
+        gradle_flags+=(--no-daemon)
+    fi
+
+    echo "==> Building pg core modules with Gradle..."
+    if [ ! -f "${ROOT_DIR}/pg/gradlew" ]; then
+        echo "Error: ${ROOT_DIR}/pg/gradlew not found. Initialize submodules first:" >&2
+        echo "  git submodule sync --recursive && git submodule update --init --recursive" >&2
+        exit 1
+    fi
+    (
+        cd "${ROOT_DIR}/pg"
+        ./gradlew "${gradle_flags[@]}" --configure-on-demand \
+            :pg-api:assemble \
+            :pg-global:assemble \
+            :pg-multiverse:assemble \
+            :pg-io:assemble \
+            :pg-algorithm:assemble
+    )
+
+    echo "==> Building pgv-display with Gradle..."
+    if [ ! -f "${ROOT_DIR}/pgv-display/gradlew" ]; then
+        echo "Error: ${ROOT_DIR}/pgv-display/gradlew not found." >&2
+        exit 1
+    fi
+    (
+        cd "${ROOT_DIR}/pgv-display"
+        ./gradlew "${gradle_flags[@]}" assemble
+    )
+}
 
 echo "==> Building pgv standalone bundle..."
 if [ ! -f "${ROOT_DIR}/pgv/package.json" ]; then
     echo "Error: ${ROOT_DIR}/pgv/package.json not found. Initialize submodules first:" >&2
-    echo "  git submodule update --init --recursive" >&2
+    echo "  git submodule sync --recursive && git submodule update --init --recursive" >&2
     exit 1
 fi
 if ! grep -q '"build:standalone"' "${ROOT_DIR}/pgv/package.json"; then
     echo "Error: ${ROOT_DIR}/pgv/package.json is missing the 'build:standalone' script." >&2
     echo "Your pgv submodule appears out of date for this branch. Run:" >&2
-    echo "  git submodule update --init --recursive" >&2
+    echo "  git submodule sync --recursive && git submodule update --init --recursive" >&2
     exit 1
 fi
 (
@@ -37,15 +111,18 @@ fi
     CI=true pnpm run build:standalone
 )
 
-echo "==> Building pgv-display..."
-if [ ! -f "${ROOT_DIR}/pgv-display/gradlew" ]; then
-    echo "Error: ${ROOT_DIR}/pgv-display/gradlew not found." >&2
-    exit 1
-fi
-(
-    cd "${ROOT_DIR}/pgv-display"
-    ./gradlew assemble
-)
+case "${JAVA_TOOL}" in
+    javac)
+        build_java_with_javac
+        ;;
+    gradle)
+        build_java_with_gradle
+        ;;
+    *)
+        echo "Error: Unknown POSTBUILD_JAVA_TOOL='${JAVA_TOOL}' (expected 'gradle' or 'javac')." >&2
+        exit 1
+        ;;
+esac
 
 echo "==> Verifying build artifacts..."
 required_paths=(

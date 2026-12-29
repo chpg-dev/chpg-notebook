@@ -57,8 +57,8 @@ COPY --chown=${NB_UID}:${NB_UID} . ${HOME}
 RUN mkdir -p "${HOME}/data" "${HOME}/notebooks" "${VIRTUAL_ENV}/etc/jupyter" \
     && cp "${HOME}/config/jupyter_server_config.py" "${VIRTUAL_ENV}/etc/jupyter/jupyter_server_config.py" \
     && chmod +x "${HOME}/postBuild" "${HOME}/pg/gradlew" "${HOME}/pgv-display/gradlew" \
-    && GRADLE_OPTS="-Dorg.gradle.daemon=false" ./postBuild \
-    && rm -rf "${HOME}/pgv/node_modules" "${HOME}/.local/share/pnpm/store" "${HOME}/.gradle/caches"
+    && POSTBUILD_JAVA_TOOL=javac ./postBuild \
+    && rm -rf "${HOME}/pgv/node_modules" "${HOME}/.local/share/pnpm/store" "${HOME}/.gradle"
 
 EXPOSE 8888
 
