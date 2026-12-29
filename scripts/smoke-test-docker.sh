@@ -51,17 +51,25 @@ if [ "${SKIP_BUILD}" = false ]; then
 fi
 
 echo "==> [1/5] Checking container user, JDK 17, MyBinder notebook binary, IJAVA_CLASSPATH, and pgv bundle..."
-docker run --rm "${IMAGE_TAG}" bash -euo pipefail -c '
+docker run --rm -i "${IMAGE_TAG}" bash -euo pipefail -s <<'EOF'
     test "$(id -un)" = "jovyan"
     java_ver="$(java -version 2>&1)"
-    grep -qE "version \"17\." <<< "${java_ver}"
+    grep -qE 'version "17\.' <<< "${java_ver}"
     jupyter lab --version >/dev/null
     jupyter notebook --version >/dev/null
     test -f "${VIRTUAL_ENV}/etc/jupyter/jupyter_server_config.py"
     test -f "${VIRTUAL_ENV}/share/jupyter/lab/settings/overrides.json"
     test -f "${VIRTUAL_ENV}/share/jupyter/notebook/settings/overrides.json"
     test -f "${HOME}/.jupyter/custom/custom.css"
-    python3 -c "import json, os; d = json.load(open(os.environ['VIRTUAL_ENV'] + '/share/jupyter/lab/settings/overrides.json')); assert d['@jupyterlab/apputils-extension:notification']['fetchNews'] == 'false'; assert d['@jupyterlab/apputils-extension:notification']['checkForUpdates'] is False"
+    python3 -c '
+import json, os
+p = os.path.join(os.environ["VIRTUAL_ENV"], "share/jupyter/lab/settings/overrides.json")
+with open(p, "r", encoding="utf-8") as fh:
+    d = json.load(fh)
+notif = d["@jupyterlab/apputils-extension:notification"]
+assert notif["fetchNews"] == "false", notif
+assert notif["checkForUpdates"] is False, notif
+'
     test -f "${HOME}/pgv/dist/standalone/pgv-bundle.js"
     test -n "${IJAVA_CLASSPATH}"
     IFS=":" read -ra entries <<< "${IJAVA_CLASSPATH}"
@@ -70,7 +78,7 @@ docker run --rm "${IMAGE_TAG}" bash -euo pipefail -c '
     done
     kernels="$(jupyter kernelspec list)"
     grep -q "java" <<< "${kernels}"
-'
+EOF
 
 echo "==> [2/5] Executing GettingStarted.ipynb via real IJava kernel (downloading xinu.dgb from https://data.chpg.dev/xinu.dgb)..."
 chmod 777 "${TMP_DIR}"
