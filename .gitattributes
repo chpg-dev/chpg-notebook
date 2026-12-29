@@ -1,3 +1,6 @@
-*.ipynb filter=strip-notebook-output
+* text=auto eol=lf
+*.ipynb filter=strip-notebook-output text eol=lf
 postBuild text eol=lf
 gradlew text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf

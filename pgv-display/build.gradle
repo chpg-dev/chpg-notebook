@@ -19,16 +19,13 @@ sourceSets {
 }
 
 dependencies {
-    implementation 'io.github.spencerpark:jupyter-jvm-basekernel:2.3.0'
-
+    // PGV invokes io.github.spencerpark.ijava.runtime.Display via reflection at runtime
     // Add pg dependencies
     implementation fileTree(dir: '../pg/pg-api/build/libs', include: ['*.jar'])
     implementation fileTree(dir: '../pg/pg-global/build/libs', include: ['*.jar'])
     implementation fileTree(dir: '../pg/pg-multiverse/build/libs', include: ['*.jar'])
     implementation fileTree(dir: '../pg/pg-io/build/libs', include: ['*.jar'])
-
-    // Add pgv-exporter dependency
-    implementation fileTree(dir: '../pgv/examples/pgv-exporter/target', include: ['*.jar'])
+    implementation fileTree(dir: '../pg/pg-algorithm/build/libs', include: ['*.jar'])
 
     // Unit testing
     testImplementation platform('org.junit:junit-bom:5.10.2')
@@ -48,4 +45,12 @@ tasks.named('test') {
         events "passed", "skipped", "failed"
         exceptionFormat "full"
     }
+}
+
+tasks.register('generateBrowserFixtures', JavaExec) {
+    group = 'verification'
+    description = 'Generates real PGV.toHtml() fixtures for Playwright browser integration tests.'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.chpg.notebook.ui.PGVTestFixtures'
+    args = [layout.buildDirectory.file('browser-fixtures.json').get().asFile.absolutePath]
 }
