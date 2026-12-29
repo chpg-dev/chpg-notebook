@@ -31,9 +31,10 @@ Works on [MyBinder](https://mybinder.org/) in the browser or locally with Docker
    cd chpg-notebook
    ```
 
-   If you already cloned without submodules:
+   If you already cloned without submodules (or are updating an existing clone whose submodule URLs changed):
 
    ```bash
+   git submodule sync --recursive
    git submodule update --init --recursive
    ```
 
@@ -42,6 +43,8 @@ Works on [MyBinder](https://mybinder.org/) in the browser or locally with Docker
    ```bash
    docker compose up --build
    ```
+
+   After the first build, `docker compose up` starts immediately using the pre-built image; re-run with `--build` after pulling code or submodule updates.
 
 3. Open JupyterLab in your browser at:
 
@@ -54,12 +57,12 @@ Works on [MyBinder](https://mybinder.org/) in the browser or locally with Docker
 ## Sample Data & Custom `.dgb` Files
 
 - **Sample dataset:** `https://data.chpg.dev/xinu.dgb` (downloaded automatically by `GettingStarted.ipynb` into `data/xinu.dgb`).
-- **Custom datasets:** Place or upload `.dgb` (Direct Graph Buffer) files into `data/` (persisted via Docker volume). DGB files can be exported from Atlas using [chpg-atlas](https://github.com/benjholla/chpg-atlas).
-- **Custom notebooks:** Save notebooks in `notebooks/` to persist them across container restarts.
+- **Custom datasets:** Place or upload `.dgb` (Direct Graph Buffer) files into `data/` (persisted via Docker bind mount). DGB files can be exported from Atlas using [chpg-atlas](https://github.com/benjholla/chpg-atlas).
+- **Notebook persistence:** `GettingStarted.ipynb` runs from the container image (so executing it will not dirty your host git working tree). Save custom notebooks in `notebooks/` to persist them on your host across container restarts.
 
 ## Local Development & Testing
 
-Requirements for running tests directly on your host: JDK 17, Node.js 22+, and `pnpm` (v10+).
+Host requirements: JDK 17, Node.js 22+, `pnpm` (v10+), Docker (for Step 4), and a Bash shell (Git Bash or WSL on Windows).
 
 ```bash
 # 1. Build pg core modules, pgv standalone bundle, and pgv-display
@@ -69,7 +72,9 @@ Requirements for running tests directly on your host: JDK 17, Node.js 22+, and `
 (cd pgv-display && ./gradlew test)
 
 # 3. Run real Chromium browser integration tests (Playwright via pgv)
-(cd pgv && pnpm exec playwright install chromium)
+#    On Linux, pass --with-deps on first install; on macOS/Windows, omit --with-deps.
+(cd pgv && pnpm exec playwright install --with-deps chromium)
+(cd pgv-display && ./gradlew generateBrowserFixtures)
 node scripts/test-browser.mjs
 
 # 4. Run full Docker + IJava kernel + GettingStarted.ipynb + JupyterLab smoke test

@@ -31,7 +31,9 @@ replay_pid*
 *.ctxt
 
 # Notebook & local runtime artifacts
-data/
-notebooks/
+data/*
+!data/.gitkeep
+notebooks/*
+!notebooks/.gitkeep
 .ipynb_checkpoints/
 .pnpm-store/
