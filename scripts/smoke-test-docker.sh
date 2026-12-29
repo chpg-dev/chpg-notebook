@@ -100,12 +100,13 @@ if [ -d "${ROOT_DIR}/pgv/node_modules/playwright" ]; then
     node "${ROOT_DIR}/scripts/test-browser.mjs" --html "${TMP_DIR}/getting-started-pgv.html"
 fi
 
-echo "==> [4/5] Verifying unauthenticated JupyterLab & Notebook 7 routes, custom CSS, clean extension loading, and disabled announcements..."
+echo "==> [4/5] Verifying MyBinder entrypoint (jupyter notebook), live Notebook 7 mobile & JupyterLab UI, custom CSS, and disabled announcements..."
 docker run -d \
     --name "${CONTAINER_NAME}" \
     -e JUPYTER_ALLOW_UNAUTHENTICATED=true \
     -p "127.0.0.1:${SMOKE_PORT}:8888" \
-    "${IMAGE_TAG}" >/dev/null
+    "${IMAGE_TAG}" \
+    jupyter notebook --ip=0.0.0.0 --port=8888 --no-browser >/dev/null
 
 wait_for_api "${SMOKE_PORT}" "${CONTAINER_NAME}"
 server_logs="$(docker logs "${CONTAINER_NAME}" 2>&1)"
@@ -124,7 +125,12 @@ grep -q 'jupyter-config-data' <<< "${nb_html}"
 custom_css="$(curl -fsS "http://127.0.0.1:${SMOKE_PORT}/custom/custom.css")"
 grep -q 'pointer: coarse' <<< "${custom_css}"
 
-echo "==> [5/5] Verifying self-hosted password-protected mode (JUPYTER_PASSWORD overrides JUPYTER_ALLOW_UNAUTHENTICATED)..."
+if [ -d "${ROOT_DIR}/pgv/node_modules/playwright" ]; then
+    echo "==> [4b/5] Verifying live Notebook 7 (mobile 390x844) & JupyterLab 4 (desktop) UI in headless Chromium..."
+    node "${ROOT_DIR}/scripts/test-jupyter-ui.mjs" --base-url "http://127.0.0.1:${SMOKE_PORT}"
+fi
+
+echo "==> [5/5] Verifying default CMD (jupyter lab) in self-hosted password-protected mode..."
 docker run -d \
     --name "${AUTH_CONTAINER_NAME}" \
     -e JUPYTER_ALLOW_UNAUTHENTICATED=true \
@@ -133,6 +139,12 @@ docker run -d \
     "${IMAGE_TAG}" >/dev/null
 
 wait_for_api "${SMOKE_AUTH_PORT}" "${AUTH_CONTAINER_NAME}"
+auth_logs="$(docker logs "${AUTH_CONTAINER_NAME}" 2>&1)"
+if grep -qE "error linking extension|TraitError" <<< "${auth_logs}"; then
+    echo "Error: Password-protected JupyterLab server logged extension linking failure:" >&2
+    echo "${auth_logs}" >&2
+    exit 1
+fi
 status_code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${SMOKE_AUTH_PORT}/api/status")"
 if [ "${status_code}" != "403" ]; then
     echo "Error: Expected HTTP 403 on /api/status with JUPYTER_PASSWORD set, got ${status_code}" >&2
@@ -146,4 +158,4 @@ if [ "${kernels_code}" != "403" ]; then
     exit 1
 fi
 
-echo "==> All Docker + MyBinder + IJava + GettingStarted.ipynb + JupyterLab (unauth & password) smoke checks passed."
+echo "==> All Docker + MyBinder + IJava + GettingStarted.ipynb + live UI + JupyterLab (unauth & password) smoke checks passed."
