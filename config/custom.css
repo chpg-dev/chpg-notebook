@@ -2,19 +2,17 @@
  * Scoped to narrow/touch viewports so desktop layouts remain unchanged. */
 
 @media (pointer: coarse) {
-  .jp-Toolbar button.jp-ToolbarButtonComponent,
   .jp-NotebookPanel-toolbar button,
   .jp-SideBar .lm-TabBar-tab {
-    min-block-size: 40px;
-    min-inline-size: 40px;
+    min-block-size: 36px;
+    min-inline-size: 36px;
     touch-action: manipulation;
   }
 }
 
 @media (max-width: 768px) {
-  /* Prevent toolbars from clipping run/stop controls off-screen */
-  .jp-NotebookPanel-toolbar,
-  .jp-Toolbar {
+  /* Prevent notebook toolbars from clipping run/stop controls off-screen */
+  .jp-NotebookPanel-toolbar {
     flex-wrap: wrap;
     height: auto !important;
     min-height: 40px;

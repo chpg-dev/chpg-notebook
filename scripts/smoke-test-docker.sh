@@ -59,7 +59,6 @@ docker run --rm -i "${IMAGE_TAG}" bash -euo pipefail -s <<'EOF'
     jupyter notebook --version >/dev/null
     test -f "${VIRTUAL_ENV}/etc/jupyter/jupyter_server_config.py"
     test -f "${VIRTUAL_ENV}/share/jupyter/lab/settings/overrides.json"
-    test -f "${VIRTUAL_ENV}/share/jupyter/notebook/settings/overrides.json"
     test -f "${HOME}/.jupyter/custom/custom.css"
     python3 -c '
 import json, os
@@ -101,7 +100,7 @@ if [ -d "${ROOT_DIR}/pgv/node_modules/playwright" ]; then
     node "${ROOT_DIR}/scripts/test-browser.mjs" --html "${TMP_DIR}/getting-started-pgv.html"
 fi
 
-echo "==> [4/5] Verifying unauthenticated local-dev JupyterLab mode, custom CSS, and disabled announcements..."
+echo "==> [4/5] Verifying unauthenticated JupyterLab & Notebook 7 routes, custom CSS, clean extension loading, and disabled announcements..."
 docker run -d \
     --name "${CONTAINER_NAME}" \
     -e JUPYTER_ALLOW_UNAUTHENTICATED=true \
@@ -109,11 +108,19 @@ docker run -d \
     "${IMAGE_TAG}" >/dev/null
 
 wait_for_api "${SMOKE_PORT}" "${CONTAINER_NAME}"
+server_logs="$(docker logs "${CONTAINER_NAME}" 2>&1)"
+if grep -qE "error linking extension|TraitError" <<< "${server_logs}"; then
+    echo "Error: Jupyter server logged extension linking failure:" >&2
+    echo "${server_logs}" >&2
+    exit 1
+fi
 curl -fsS "http://127.0.0.1:${SMOKE_PORT}/api/status" >/dev/null
 kernelspecs_json="$(curl -fsS "http://127.0.0.1:${SMOKE_PORT}/api/kernelspecs")"
 grep -q '"java"' <<< "${kernelspecs_json}"
 lab_html="$(curl -fsS "http://127.0.0.1:${SMOKE_PORT}/lab")"
 grep -qE '"news":\s*\{\s*"disabled":\s*true\s*\}' <<< "${lab_html}"
+nb_html="$(curl -fsS "http://127.0.0.1:${SMOKE_PORT}/notebooks/GettingStarted.ipynb")"
+grep -q 'jupyter-config-data' <<< "${nb_html}"
 custom_css="$(curl -fsS "http://127.0.0.1:${SMOKE_PORT}/custom/custom.css")"
 grep -q 'pointer: coarse' <<< "${custom_css}"
 

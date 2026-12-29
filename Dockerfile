@@ -58,10 +58,8 @@ RUN mkdir -p "${HOME}/data" "${HOME}/notebooks" \
         "${HOME}/.jupyter/custom" \
         "${VIRTUAL_ENV}/etc/jupyter" \
         "${VIRTUAL_ENV}/share/jupyter/lab/settings" \
-        "${VIRTUAL_ENV}/share/jupyter/notebook/settings" \
     && cp "${HOME}/config/jupyter_server_config.py" "${VIRTUAL_ENV}/etc/jupyter/jupyter_server_config.py" \
     && cp "${HOME}/config/jupyter_overrides.json" "${VIRTUAL_ENV}/share/jupyter/lab/settings/overrides.json" \
-    && cp "${HOME}/config/jupyter_overrides.json" "${VIRTUAL_ENV}/share/jupyter/notebook/settings/overrides.json" \
     && cp "${HOME}/config/custom.css" "${HOME}/.jupyter/custom/custom.css" \
     && chmod +x "${HOME}/postBuild" "${HOME}/pg/gradlew" "${HOME}/pgv-display/gradlew" \
     && POSTBUILD_JAVA_TOOL=javac ./postBuild \
