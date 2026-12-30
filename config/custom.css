@@ -1,0 +1,63 @@
+/* Mobile-focused responsive enhancements for JupyterLab 4 and Notebook 7.
+ * Scoped to narrow/touch viewports so desktop layouts remain unchanged. */
+
+@media (pointer: coarse) {
+  .jp-NotebookPanel-toolbar button,
+  .jp-SideBar .lm-TabBar-tab {
+    min-block-size: 36px;
+    min-inline-size: 36px;
+    touch-action: manipulation;
+  }
+}
+
+@media (max-width: 768px) {
+  /* Prevent notebook toolbars from clipping run/stop controls off-screen */
+  .jp-NotebookPanel-toolbar {
+    flex-wrap: wrap;
+    height: auto !important;
+    min-height: 40px;
+    row-gap: 4px;
+  }
+
+  /* Constrain sidebars so opening file browser never locks out the main notebook */
+  .jp-SidePanel {
+    max-inline-size: 85dvw;
+  }
+
+  /* Safe-area inset padding for bottom bars and mobile scroll regions */
+  #jp-bottom-panel,
+  .jp-StatusBar {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .jp-Notebook {
+    scroll-padding-bottom: calc(3.5rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+@media (max-width: 640px) {
+  /* Reclaim horizontal width on phones by collapsing wide In/Out prompt gutters */
+  .jp-Notebook .jp-Cell {
+    padding-inline: 4px;
+  }
+
+  .jp-Notebook .jp-InputPrompt,
+  .jp-Notebook .jp-OutputPrompt {
+    display: none;
+  }
+
+  .jp-Notebook .jp-InputCollapser,
+  .jp-Notebook .jp-OutputCollapser {
+    flex-basis: 6px;
+    min-inline-size: 6px;
+  }
+
+  .jp-Notebook .jp-InputArea-editor,
+  .jp-Notebook .jp-OutputArea-output {
+    min-inline-size: 0;
+  }
+
+  .jp-Notebook .cm-scroller {
+    overflow-x: auto;
+  }
+}
