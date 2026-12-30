@@ -33,6 +33,7 @@ public final class PGVTestFixtures {
 
         childA.tags().add("XCSG.Function");
         childA.attributes().put("XCSG.name", "freebuf");
+        childA.attributes().put("XCSG.sourceCorrespondence", "[f:/Xinu/sys/freebuf.c,l:12,o:339+7]");
         childA.attributes().put("line", 104);
         childA.attributes().put("weight", 1.5);
         childA.attributes().put("exported", true);

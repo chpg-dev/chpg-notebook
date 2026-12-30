@@ -328,8 +328,31 @@ public class PGV {
                         throw new Error("PGV standalone bundle did not initialize window.pgv.");
                     }
                     const rootNode = typeof container.getRootNode === "function" ? container.getRootNode() : document;
+                    const styleHost = typeof ShadowRoot !== "undefined" && rootNode instanceof ShadowRoot ? rootNode : document;
                     if (typeof pgv.injectStyles === "function") {
-                        pgv.injectStyles(typeof ShadowRoot !== "undefined" && rootNode instanceof ShadowRoot ? rootNode : document);
+                        pgv.injectStyles(styleHost);
+                    }
+                    if (!styleHost.querySelector("style[data-pgv-jupyter-reset]")) {
+                        const resetStyle = document.createElement("style");
+                        resetStyle.setAttribute("data-pgv-jupyter-reset", "true");
+                        resetStyle.textContent =
+                            ".jp-OutputArea-output .pgv-notebook-container dl.pgv-node-attributes," +
+                            ".pgv-notebook-container dl.pgv-node-attributes {" +
+                                "display: grid; width: auto; overflow: visible; padding: 0; margin: 4px 0 0;" +
+                            "}" +
+                            ".jp-OutputArea-output .pgv-notebook-container dl.pgv-node-attributes dt," +
+                            ".pgv-notebook-container dl.pgv-node-attributes dt {" +
+                                "display: block; float: none; width: auto; font-weight: normal; padding: 0; margin: 0;" +
+                            "}" +
+                            ".jp-OutputArea-output .pgv-notebook-container dl.pgv-node-attributes dd," +
+                            ".pgv-notebook-container dl.pgv-node-attributes dd {" +
+                                "display: block; float: none; width: auto; padding: 0; margin: 0;" +
+                            "}";
+                        if (styleHost instanceof Document) {
+                            (styleHost.head || styleHost.documentElement).appendChild(resetStyle);
+                        } else {
+                            styleHost.appendChild(resetStyle);
+                        }
                     }
 
                     const payload = __JSON_PAYLOAD__;
