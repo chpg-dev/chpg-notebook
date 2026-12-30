@@ -2,7 +2,6 @@
 
 [![CI](https://github.com/chpg-dev/chpg-notebook/actions/workflows/ci.yml/badge.svg)](https://github.com/chpg-dev/chpg-notebook/actions/workflows/ci.yml)
 [![Launch Binder](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/chpg-dev/chpg-notebook/main?urlpath=notebooks/GettingStarted.ipynb)
-[![Launch Binder Lab](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/chpg-dev/chpg-notebook/main?urlpath=lab/tree/GettingStarted.ipynb)
 
 Interactive JupyterLab environment for exploring and visualizing program graphs with **[pg](https://github.com/benjholla/pg)** (Java property graph engine), **[pgv](https://github.com/benjholla/pgv)** (`@pgv/graph-core` interactive visualizer), and the **IJava** Jupyter kernel.
 
@@ -16,7 +15,7 @@ Supports zero-config online demos on **[MyBinder](https://mybinder.org/) / Binde
 | `pgv/` (submodule) | TypeScript graph layout & SVG/HTML renderer built into `pgv/dist/standalone/pgv-bundle.js` |
 | `pgv-display/` | Thin Java-to-Jupyter HTML bridge (`dev.chpg.notebook.ui.PGV.show(graph)`) |
 | `config/` | Jupyter server auth/reverse-proxy config, first-launch notification overrides, and mobile-friendly CSS |
-| `GettingStarted.ipynb` | Walkthrough notebook that auto-downloads `xinu.dgb`, queries `GlobalGraph` & `UniverseGraph`, and renders inline with `PGV.show(...)` |
+| `GettingStarted.ipynb` | Walkthrough notebook using pre-cached `xinu.dgb` to query `GlobalGraph` & `UniverseGraph` and render inline with `PGV.show(...)` |
 
 ## Prerequisites
 
@@ -55,13 +54,13 @@ Supports zero-config online demos on **[MyBinder](https://mybinder.org/) / Binde
 
    By default, `docker compose` binds only to `127.0.0.1:8888` with no password prompt for convenient local development.
 
-4. Open `GettingStarted.ipynb` and run all cells. The notebook automatically downloads the cached Xinu OS sample graph (`https://data.chpg.dev/xinu.dgb`) into `data/xinu.dgb` on first run.
+4. Open `GettingStarted.ipynb` and run all cells. The cached Xinu OS sample graph (`https://data.chpg.dev/xinu.dgb`) is pre-bundled in the image (and copied into `data/xinu.dgb` on first run, falling back to downloading if run outside Docker).
 
 ## Deployment Modes
 
 ### Online Demo (MyBinder / BinderHub)
 
-Click either **Launch Binder** badge above to launch a hosted session with no setup—**Launch Binder** opens the streamlined single-document Notebook 7 view directly to `GettingStarted.ipynb` (recommended on phones/tablets), while **Launch Binder Lab** opens the full JupyterLab IDE. The `Dockerfile` satisfies Binder's `repo2docker` contract (`NB_USER=jovyan`, `NB_UID=1000`, `jupyterlab` + `notebook` installed, pre-built artifacts in `$HOME`, `IJAVA_CLASSPATH` baked into `ENV`, and first-launch news/update prompts pre-disabled). BinderHub overrides `CMD` with its own per-session token, so no static password is set or needed.
+Click the **Launch Binder** badge above to open `GettingStarted.ipynb` directly in a hosted session with no setup (works cleanly on desktop and mobile). The `Dockerfile` satisfies Binder's `repo2docker` contract (`NB_USER=jovyan`, `NB_UID=1000`, `jupyterlab` + `notebook` installed, pre-built artifacts and `xinu.dgb` baked into the image, `IJAVA_CLASSPATH` in `ENV`, and first-launch news/update prompts pre-disabled). BinderHub overrides `CMD` with its own per-session token, so no static password is set or needed.
 
 ### Self-Hosted Deployments (Optional Password / Token / Reverse Proxy)
 
